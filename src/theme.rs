@@ -24,8 +24,8 @@ pub const MONO: &str = "Menlo";
 pub fn finish(top: u32, bottom: u32) -> Background {
     linear_gradient(
         180.,
-        linear_color_stop(rgb(top), 0.),
-        linear_color_stop(rgb(bottom), 1.),
+        linear_color_stop(color(top), 0.),
+        linear_color_stop(color(bottom), 1.),
     )
 }
 pub fn metal() -> Background {
@@ -33,8 +33,56 @@ pub fn metal() -> Background {
 }
 pub fn keycap(lit: bool) -> Background {
     if lit {
-        finish(ACCENT, 0xc19b61)
+        if LIGHT.get() {
+            finish(0xffce82, 0xe5a451)
+        } else {
+            finish(ACCENT, 0xc19b61)
+        }
     } else {
         finish(KEY_HIGHLIGHT, KEY_SHADOW)
     }
+}
+
+thread_local! { static LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+pub fn set_workout(light: bool) {
+    let previous = LIGHT.replace(light);
+    #[cfg(target_os = "ios")]
+    if previous != light {
+        gpui_ios::ios::set_status_bar_style(if light {
+            gpui_ios::StatusBarContentStyle::Dark
+        } else {
+            gpui_ios::StatusBarContentStyle::Light
+        });
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = previous;
+}
+
+// Keep the same material roles on the daylight rack, with dark ink on silver keys.
+pub fn color(token: u32) -> gpui::Rgba {
+    rgb(if LIGHT.get() {
+        match token {
+            BG => 0xe8e5dc,
+            GLASS => 0xf9f6ea,
+            SIDE => 0xdedfd5,
+            PANEL => 0xe5e4d9,
+            STATUS => 0xefeee4,
+            TITLE => 0xd3d6c8,
+            EDGE => 0xadb2a4,
+            HOVER => 0xe4dcc7,
+            SELECTED => 0xd8dbbc,
+            DIM => 0x515b53,
+            TEXT => 0x232c26,
+            ACCENT => 0x934019,
+            PHOSPHOR => 0x185446,
+            RAIL => 0x969d8d,
+            UNLIT => 0xe0e3d5,
+            KEY_HIGHLIGHT => 0xf9f6eb,
+            KEY_SHADOW => 0xb9beaf,
+            _ => token,
+        }
+    } else {
+        token
+    })
 }

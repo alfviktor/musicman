@@ -6,7 +6,7 @@ use gpui::{
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
-    point, prelude::*, px, relative, rgb, rgba, size,
+    point, prelude::*, px, relative, rgba, size,
 };
 use unicode_segmentation::*;
 
@@ -99,7 +99,7 @@ impl TextInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        _window.focus(&self.focus_handle);
+        focus(_window, &self.focus_handle, cx);
         self.is_selecting = true;
 
         if event.modifiers.shift {
@@ -395,6 +395,7 @@ struct PrepaintState {
     selection: Option<PaintQuad>,
 }
 
+#[cfg(not(target_os = "ios"))]
 impl IntoElement for TextElement {
     type Element = Self;
 
@@ -444,7 +445,10 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), rgb(crate::theme::DIM).into())
+            (
+                input.placeholder.clone(),
+                crate::theme::color(crate::theme::DIM).into(),
+            )
         } else {
             (content, style.color)
         };
@@ -498,7 +502,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(crate::theme::ACCENT),
+                    crate::theme::color(crate::theme::ACCENT),
                 )),
             )
         } else {
@@ -546,6 +550,17 @@ impl Element for TextElement {
             window.paint_quad(selection)
         }
         let line = prepaint.line.take().unwrap();
+        #[cfg(target_os = "ios")]
+        line.paint(
+            bounds.origin,
+            window.line_height(),
+            gpui::TextAlign::Left,
+            None,
+            window,
+            cx,
+        )
+        .unwrap();
+        #[cfg(not(target_os = "ios"))]
         line.paint(bounds.origin, window.line_height(), window, cx)
             .unwrap();
 
@@ -588,7 +603,7 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
             .min_w_0()
-            .text_color(rgb(crate::theme::PHOSPHOR))
+            .text_color(crate::theme::color(crate::theme::PHOSPHOR))
             .line_height(px(30.))
             .text_size(px(14.))
             .child(
@@ -596,7 +611,7 @@ impl Render for TextInput {
                     .h(px(30. + 4. * 2.))
                     .w_full()
                     .p(px(4.))
-                    .bg(rgb(crate::theme::GLASS))
+                    .bg(crate::theme::color(crate::theme::GLASS))
                     .child(TextElement { input: cx.entity() }),
             )
     }
@@ -637,4 +652,11 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("end", End, Some("TextInput")),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some("TextInput")),
     ]);
+}
+
+pub fn focus(window: &mut Window, handle: &FocusHandle, _cx: &mut App) {
+    #[cfg(target_os = "ios")]
+    window.focus(handle, _cx);
+    #[cfg(not(target_os = "ios"))]
+    window.focus(handle);
 }

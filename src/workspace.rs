@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 
 #[derive(Clone)]
 pub enum Action {
+    SwitchMode(Mode),
     Play,
     Toggle,
     Next,
@@ -57,6 +58,7 @@ pub struct Workspace {
     pub source: String,
     pub active: String,
     pub matching: bool,
+    pub can_match: bool,
     pub message: String,
     pub loading: bool,
     pub manage: bool,
@@ -78,6 +80,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(cx: &mut Context<Self>, receiver: async_channel::Receiver<Value>) -> Self {
         let search = cx.new(input::new);
+        #[cfg(not(target_os = "ios"))]
         cx.observe(&search, |this, e, cx| {
             let text = e.read(cx).content.to_string();
             if text != this.query {
@@ -125,6 +128,7 @@ impl Workspace {
             source: String::new(),
             active: String::new(),
             matching: false,
+            can_match: false,
             message: preset_error.unwrap_or_default(),
             loading: true,
             manage: false,
@@ -185,6 +189,27 @@ impl Workspace {
     fn event(&mut self, v: Value, cx: &mut Context<Self>) {
         let string = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
         match v["kind"].as_str().unwrap_or("") {
+            #[cfg(target_os = "ios")]
+            "phoneQuery" => {
+                let run = v["run"].as_bool().unwrap_or(false);
+                if !run && matches!(self.page, Page::Work | Page::Queue) {
+                    self.go(Page::All, cx);
+                }
+                self.query = string("query");
+                self.choices.clear();
+                self.rebuild();
+                if run && !self.query.trim().is_empty() {
+                    self.run(cx);
+                }
+            }
+            #[cfg(target_os = "ios")]
+            "checkpoint" => self.checkpoint(),
+            #[cfg(target_os = "ios")]
+            "remote" => match v["action"].as_str() {
+                Some("next") => self.action(Action::Next, cx),
+                Some("previous") => self.action(Action::Previous, cx),
+                _ => (),
+            },
             "library" => self.load(cx),
             "cover" => {
                 self.ready.insert(string("id"));
@@ -256,6 +281,7 @@ impl Workspace {
             "state" | "started" | "ended" => {
                 let was_playing = self.playing;
                 self.playing = v["playing"].as_bool().unwrap_or(false);
+                self.can_match = v["canMatch"].as_bool().unwrap_or(false);
                 self.matching = v["matching"].as_bool().unwrap_or(false);
                 self.position = v["position"].as_f64().unwrap_or(0.);
                 self.duration = v["duration"].as_f64().unwrap_or(0.);
@@ -277,7 +303,12 @@ impl Workspace {
                     }
                     self.request_covers();
                 }
-                if v["kind"] == "state" && was_playing && !self.playing {
+                if v["kind"] == "state"
+                    && ((was_playing && !self.playing)
+                        || (cfg!(target_os = "ios")
+                            && self.playing
+                            && (self.position as u64).is_multiple_of(5)))
+                {
                     self.checkpoint();
                 }
                 if v["kind"] == "ended" {
@@ -382,7 +413,7 @@ impl Workspace {
         }
     }
     fn persist_curation(&mut self) {
-        if let Err(e) = save("curation.json", &self.lib.c) {
+        if let Err(e) = save(self.lib.mode.curation_file(), &self.lib.c) {
             self.message = e.to_string()
         }
         self.lib.rebuild();
@@ -398,7 +429,7 @@ impl Workspace {
                 if self.page == Page::Work {
                     let count = counts.entry(&pick.group).or_insert(0);
                     *count += 1;
-                    *count <= 3
+                    cfg!(target_os = "ios") || *count <= 3
                 } else {
                     (*i >= self.deck) && (*i < self.deck + 5)
                 }
@@ -433,11 +464,7 @@ impl Workspace {
         let mut missing = vec![];
         for id in ids {
             if self.requested.insert(id.clone()) {
-                if cache()
-                    .join("covers-v1")
-                    .join(format!("{id}.jpg"))
-                    .is_file()
-                {
+                if cover_path(&id).is_file() {
                     self.ready.insert(id);
                 } else {
                     missing.push(id)
@@ -558,6 +585,21 @@ impl Workspace {
             self.menu = false
         }
         match a {
+            SwitchMode(mode) => {
+                if self.loading || self.lib.mode == mode {
+                    return;
+                }
+                if let Err(e) = save("mode.json", &mode) {
+                    self.message = e.to_string();
+                    cx.notify();
+                    return;
+                }
+                let was_in_player = self.now_view;
+                self.lib.switch_mode(mode);
+                self.go(Page::Work, cx);
+                self.now_view = was_in_player;
+                self.back.clear();
+            }
             Play => self.play_row(self.selection.first().copied().unwrap_or(0)),
             Toggle => {
                 if self.current.is_some() && !self.ended {
@@ -667,7 +709,12 @@ impl Workspace {
                     audio::send("refresh", Value::Null)
                 }
             }
-            Equalizer => self.show_eq = !self.show_eq,
+            Equalizer => {
+                self.show_eq = !self.show_eq;
+                if cfg!(target_os = "ios") {
+                    self.inspector = false;
+                }
+            }
             NowPlaying => {
                 self.now_view = !self.now_view;
                 self.request_covers();
@@ -688,6 +735,9 @@ impl Workspace {
             Menu => self.menu = !self.menu,
             Inspect => {
                 self.inspector = !self.inspector;
+                if cfg!(target_os = "ios") {
+                    self.show_eq = false;
+                }
                 self.request_covers()
             }
             Back => {

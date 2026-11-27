@@ -1,6 +1,8 @@
 import AVFAudio
 import Foundation
+#if os(macOS)
 import iTunesLibrary
+#endif
 
 struct Track: Codable {
     let id: String
@@ -15,6 +17,7 @@ struct Track: Codable {
     var package: URL? = nil
     var genre: String? = nil
     var year: Int? = nil
+    var playCount: Int? = nil
 
     static let extensions = Set(["mp3", "m4a", "aac", "wav", "aif", "aiff", "aifc", "caf", "flac", "alac"])
 
@@ -35,6 +38,7 @@ struct Library: Codable {
     let tracks: [Track]
     let playlists: [Mix]
 
+    #if os(macOS)
     static func read() throws -> Self {
         let library = try ITLibrary(apiVersion: "1.0")
         let tracks = library.allMediaItems.compactMap { item -> Track? in
@@ -45,13 +49,15 @@ struct Library: Codable {
                          artist: item.artist?.name ?? "", album: item.album.title ?? "",
                          albumArtist: item.album.albumArtist ?? item.artist?.name ?? "",
                          disc: item.album.discNumber, number: item.trackNumber,
-                         seconds: Double(item.totalTime) / 1000, file: direct ? url : nil, package: url?.pathExtension == "movpkg" ? url : nil, genre: item.genre, year: item.year > 0 ? Int(item.year) : nil)
+                         seconds: Double(item.totalTime) / 1000, file: direct ? url : nil, package: url?.pathExtension == "movpkg" ? url : nil, genre: item.genre, year: item.year > 0 ? Int(item.year) : nil, playCount: Int(item.playCount))
         }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         let playlists = library.allPlaylists.filter { $0.isVisible && $0.distinguishedKind.rawValue == 0 && $0.kind != .folder }
             .map { Mix(name: $0.name, ids: $0.items.map { String(format: "%016llX", $0.persistentID.uint64Value) }, persistentKey: String(format:"%016llX",$0.persistentID.uint64Value)) }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         return Self(tracks: tracks, playlists: playlists)
     }
+
+    #endif
 
     static var cache: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]

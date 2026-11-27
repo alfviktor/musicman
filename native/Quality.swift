@@ -1,5 +1,7 @@
-import AppKit
+import Foundation
+#if os(macOS)
 import CoreAudio
+#endif
 import AudioToolbox
 import MusicKit
 
@@ -34,6 +36,7 @@ struct AudioQuality {
 
 }
 
+#if os(macOS)
 struct OutputDevice {
     let id: AudioDeviceID
     let name: String
@@ -153,3 +156,5 @@ final class RateMatcher: @unchecked Sendable {
         if wait { worker.sync(execute:action) } else { worker.async(execute:action) }
     }
 }
+
+#endif

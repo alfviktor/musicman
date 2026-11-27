@@ -1,18 +1,22 @@
+#[cfg(target_os = "ios")]
+#[path = "../ios/src/phone.rs"]
+mod phone;
+#[path = "view/rack.rs"]
 mod rack;
 use crate::theme::*;
 use crate::{
-    library::{Page, Pick, cache},
+    library::{Mode, Page, Pick},
     workspace::{Action, Workspace},
 };
 use gpui::{prelude::*, *};
 fn line() -> Div {
-    div().h(px(1.)).w_full().bg(rgb(EDGE)).flex_shrink_0()
+    div().h(px(1.)).w_full().bg(color(EDGE)).flex_shrink_0()
 }
 fn caption(s: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(11.))
+        .text_size(px(if cfg!(target_os = "ios") { 13. } else { 11. }))
         .font_family(MONO)
-        .text_color(rgb(DIM))
+        .text_color(color(DIM))
         .child(s.into())
 }
 fn label(s: impl Into<SharedString>) -> Div {
@@ -34,7 +38,7 @@ impl Workspace {
         div()
             .id(id)
             .flex_none()
-            .h(px(27.))
+            .h(px(if cfg!(target_os = "ios") { 46. } else { 27. }))
             .px(px(9.))
             .flex()
             .items_center()
@@ -42,12 +46,12 @@ impl Workspace {
             .text_size(px(12.))
             .font_weight(FontWeight::SEMIBOLD)
             .border_1()
-            .border_color(rgb(RAIL))
+            .border_color(color(RAIL))
             .text_color(rgb(BG))
             .bg(keycap(accent))
             .cursor_pointer()
-            .hover(move |s| s.bg(rgb(if accent { ACCENT } else { KEY_HIGHLIGHT })))
-            .active(|s| s.bg(rgb(KEY_SHADOW)))
+            .hover(move |s| s.bg(color(if accent { ACCENT } else { KEY_HIGHLIGHT })))
+            .active(|s| s.bg(color(KEY_SHADOW)))
             .child(text.into())
             .on_click(cx.listener(move |s, _, _, cx| s.action(act.clone(), cx)))
     }
@@ -65,31 +69,62 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(px(9.))
-            .h(px(29.))
+            .h(px(if cfg!(target_os = "ios") { 52. } else { 29. }))
             .px(px(11.))
-            .bg(rgb(if active { SELECTED } else { SIDE }))
-            .text_color(rgb(if active { TEXT } else { TEXT }))
+            .bg(color(if active { SELECTED } else { SIDE }))
+            .text_color(color(if active { TEXT } else { TEXT }))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
+            .hover(|s| s.bg(color(HOVER)))
             .child(
                 div()
                     .w(px(16.))
-                    .text_color(rgb(if active { ACCENT } else { DIM }))
+                    .text_color(color(if active { ACCENT } else { DIM }))
                     .child(icon.to_owned()),
             )
             .child(label(title))
             .on_click(cx.listener(move |s, _, w, cx| {
                 s.go(p.clone(), cx);
-                w.focus(&s.focus)
+                crate::input::focus(w, &s.focus, cx)
             }))
+    }
+    fn mode_switch(&self, cx: &mut Context<Self>) -> Div {
+        let mut bar = div()
+            .flex_none()
+            .flex()
+            .p(px(4.))
+            .gap(px(4.))
+            .bg(color(SIDE));
+        for mode in [Mode::Work, Mode::Workout] {
+            let active = self.lib.mode == mode;
+            bar = bar.child(
+                div()
+                    .id(mode.name())
+                    .flex_1()
+                    .h(px(if cfg!(target_os = "ios") { 44. } else { 30. }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .border_color(color(RAIL))
+                    .bg(if active { keycap(true) } else { metal() })
+                    .text_color(if active { rgb(BG) } else { color(TEXT) })
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .child(mode.name())
+                    .on_click(
+                        cx.listener(move |s, _, _, cx| s.action(Action::SwitchMode(mode), cx)),
+                    ),
+            );
+        }
+        bar
     }
     fn side(&self, cx: &mut Context<Self>) -> Div {
         let mut col = div()
             .w(px(206.))
             .flex_none()
-            .bg(rgb(SIDE))
+            .bg(color(SIDE))
             .border_r_1()
-            .border_color(rgb(EDGE))
+            .border_color(color(EDGE))
             .flex()
             .flex_col();
         let mut links = div()
@@ -101,8 +136,9 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(2.))
+            .child(self.mode_switch(cx))
             .child(rack::faceplate("LIBRARY"))
-            .child(self.nav(0, "▦", "Work music".into(), Page::Work, cx))
+            .child(self.nav(0, "▦", self.lib.name(&Page::Work), Page::Work, cx))
             .child(self.nav(
                 1,
                 "≡",
@@ -119,15 +155,15 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(px(9.))
-                    .bg(rgb(if self.now_view { SELECTED } else { SIDE }))
+                    .bg(color(if self.now_view { SELECTED } else { SIDE }))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .child(div().w(px(16.)).text_color(rgb(ACCENT)).child("▷"))
+                    .hover(|s| s.bg(color(HOVER)))
+                    .child(div().w(px(16.)).text_color(color(ACCENT)).child("▷"))
                     .child("Now playing")
                     .on_click(cx.listener(|s, _, w, cx| {
                         s.now_view = true;
                         s.request_covers();
-                        w.focus(&s.focus);
+                        crate::input::focus(w, &s.focus, cx);
                         cx.notify();
                     })),
             );
@@ -184,20 +220,20 @@ impl Workspace {
             .size(px(size))
             .flex_shrink_0()
             .overflow_hidden()
-            .bg(rgb(PANEL))
+            .bg(color(PANEL))
             .flex()
             .justify_center()
             .items_center();
         if let Some(id) = id.filter(|s| self.ready.contains(*s)) {
             box_.child(
-                img(cache().join("covers-v1").join(format!("{id}.jpg")))
+                img(crate::library::cover_path(id))
                     .size_full()
                     .object_fit(ObjectFit::Cover),
             )
         } else {
             box_.child(
                 div()
-                    .text_color(rgb(DIM))
+                    .text_color(color(DIM))
                     .text_size(px(size * 0.3))
                     .child("♫"),
             )
@@ -231,9 +267,9 @@ impl Workspace {
                 let mut shelf = div()
                     .flex_1()
                     .min_w_0()
-                    .bg(rgb(SIDE))
+                    .bg(color(SIDE))
                     .border_1()
-                    .border_color(rgb(EDGE))
+                    .border_color(color(EDGE))
                     .child(
                         div()
                             .id(("collection", key))
@@ -244,10 +280,10 @@ impl Workspace {
                             .items_center()
                             .justify_between()
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(HOVER)))
+                            .hover(|s| s.bg(color(HOVER)))
                             .child(
                                 div()
-                                    .text_color(rgb(TEXT))
+                                    .text_color(color(TEXT))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(name.to_uppercase()),
                             )
@@ -262,8 +298,8 @@ impl Workspace {
                     shelf = shelf.child(
                         div()
                             .id(("shelf-album", key * 3 + i))
-                            .bg(rgb(GLASS))
-                            .text_color(rgb(PHOSPHOR))
+                            .bg(color(GLASS))
+                            .text_color(color(PHOSPHOR))
                             .h(px(62.))
                             .px(px(11.))
                             .flex()
@@ -271,8 +307,8 @@ impl Workspace {
                             .gap(px(12.))
                             .cursor_pointer()
                             .border_t_1()
-                            .border_color(rgb(PANEL))
-                            .hover(|s| s.bg(rgb(HOVER)))
+                            .border_color(color(PANEL))
+                            .hover(|s| s.bg(color(HOVER)))
                             .child(self.art(id, 46.))
                             .child(
                                 div()
@@ -329,7 +365,7 @@ impl Workspace {
                     .child(
                         div()
                             .text_size(px(12.))
-                            .text_color(rgb(DIM))
+                            .text_color(color(DIM))
                             .truncate()
                             .child(p.artist),
                     )
@@ -349,8 +385,8 @@ impl Workspace {
                         .id(if dir < 0 { "deck-prev" } else { "deck-next" })
                         .px(px(9.))
                         .cursor_pointer()
-                        .bg(rgb(PANEL))
-                        .hover(|s| s.bg(rgb(EDGE)))
+                        .bg(color(PANEL))
+                        .hover(|s| s.bg(color(EDGE)))
                         .child(t)
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.deck = if dir < 0 {
@@ -386,9 +422,9 @@ impl Workspace {
             .items_center()
             .gap(px(9.))
             .border_b_1()
-            .border_color(rgb(PANEL))
-            .bg(rgb(if sel { SELECTED } else { GLASS }))
-            .hover(move |s| s.bg(rgb(if sel { SELECTED } else { STATUS })))
+            .border_color(color(PANEL))
+            .bg(color(if sel { SELECTED } else { GLASS }))
+            .hover(move |s| s.bg(color(if sel { SELECTED } else { STATUS })))
             .cursor_pointer()
             .child(div().w(px(36.)).flex_none().child(caption(marker)))
             .child(
@@ -396,21 +432,21 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_color(rgb(if now { ACCENT } else { PHOSPHOR }))
+                    .text_color(color(if now { ACCENT } else { PHOSPHOR }))
                     .child(t.title.clone()),
             )
             .child(
                 div()
                     .w(relative(0.24))
                     .truncate()
-                    .text_color(rgb(TEXT))
+                    .text_color(color(TEXT))
                     .child(t.artist.clone()),
             )
             .child(
                 div()
                     .w(relative(0.21))
                     .truncate()
-                    .text_color(rgb(DIM))
+                    .text_color(color(DIM))
                     .child(short_title(&t.album)),
             )
             .child(
@@ -421,7 +457,7 @@ impl Workspace {
             )
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 s.select(r, e.modifiers().shift, e.modifiers().platform);
-                w.focus(&s.focus);
+                crate::input::focus(w, &s.focus, cx);
                 if e.click_count() == 2 {
                     s.play_row(r)
                 }
@@ -434,7 +470,7 @@ impl Workspace {
             .flex_wrap()
             .gap(px(6.))
             .p(px(8.))
-            .bg(rgb(PANEL));
+            .bg(color(PANEL));
         for (id, text, a) in [
             ("keep", "Keep in Work", Action::Keep),
             ("remove-work", "Remove from Work", Action::Exclude),
@@ -446,6 +482,7 @@ impl Workspace {
             if id == "restore" && self.page != Page::Hidden {
                 continue;
             }
+            let text = text.replace("Work", self.lib.mode.name());
             bar = bar.child(self.button(id, text, a, false, cx))
         }
         if matches!(self.page, Page::Playlist(_)) {
@@ -499,8 +536,13 @@ impl Workspace {
             .relative()
             .w_full()
             .h(px(if self.now_view { 7. } else { 4. }))
-            .bg(rgb(if self.now_view { UNLIT } else { EDGE }))
-            .child(div().w(relative(fraction as f32)).h_full().bg(rgb(ACCENT)));
+            .bg(color(if self.now_view { UNLIT } else { EDGE }))
+            .child(
+                div()
+                    .w(relative(fraction as f32))
+                    .h_full()
+                    .bg(color(ACCENT)),
+            );
         let groove = if self.now_view {
             groove.child(
                 div().absolute().inset_0().mx(px(6.)).child(
@@ -512,11 +554,11 @@ impl Workspace {
                         .w(px(12.))
                         .h(px(13.))
                         .border_1()
-                        .border_color(rgb(EDGE))
+                        .border_color(color(EDGE))
                         .bg(linear_gradient(
                             180.,
-                            linear_color_stop(rgb(KEY_HIGHLIGHT), 0.),
-                            linear_color_stop(rgb(KEY_SHADOW), 1.),
+                            linear_color_stop(color(KEY_HIGHLIGHT), 0.),
+                            linear_color_stop(color(KEY_SHADOW), 1.),
                         )),
                 ),
             )
@@ -526,7 +568,7 @@ impl Workspace {
         div()
             .id("timeline")
             .w_full()
-            .h(px(16.))
+            .h(px(if cfg!(target_os = "ios") { 44. } else { 16. }))
             .relative()
             .flex()
             .items_center()
@@ -555,7 +597,7 @@ impl Workspace {
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(80.))
+            .pl(px(if cfg!(target_os = "ios") { 8. } else { 80. }))
             .pr(px(8.))
             .bg(metal())
             .gap(px(4.));
@@ -575,7 +617,7 @@ impl Workspace {
                     .iter()
                     .find(|p| &p.artist == a && &p.album == b)
                 {
-                    path.push(("Work music".into(), Page::Work));
+                    path.push((self.lib.name(&Page::Work), Page::Work));
                     path.push((p.group.clone(), Page::Group(p.group.clone())));
                 } else {
                     path.push(("All songs".into(), Page::All));
@@ -611,11 +653,11 @@ impl Workspace {
                     .truncate()
                     .px(px(4.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(ACCENT)))
+                    .hover(|s| s.bg(color(HOVER)).text_color(color(ACCENT)))
                     .child(title)
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.go(dest.clone(), cx);
-                        w.focus(&s.focus);
+                        crate::input::focus(w, &s.focus, cx);
                     })),
             );
         }
@@ -626,7 +668,7 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .cursor_pointer()
-                    .text_color(rgb(ACCENT))
+                    .text_color(color(ACCENT))
                     .child(
                         self.display_track()
                             .map(|t| t.title.clone())
@@ -649,7 +691,7 @@ impl Workspace {
                                 s.scroll.scroll_to_item(row, ScrollStrategy::Center);
                             }
                         }
-                        w.focus(&s.focus);
+                        crate::input::focus(w, &s.focus, cx);
                         cx.notify();
                     })),
             );
@@ -670,7 +712,7 @@ impl Workspace {
         let gains = self.eq.gains();
         let mut presets = div()
             .id("eq-presets")
-            .bg(rgb(GLASS))
+            .bg(color(GLASS))
             .overflow_x_scroll()
             .flex()
             .items_center()
@@ -682,6 +724,13 @@ impl Workspace {
             presets = presets.child(
                 div()
                     .id(("eq-preset", i))
+                    .when(cfg!(target_os = "ios"), |d| {
+                        d.min_h(px(44.))
+                            .min_w(px(52.))
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                    })
                     .flex_none()
                     .px(px(7.))
                     .py(px(3.))
@@ -703,11 +752,18 @@ impl Workspace {
         .into_iter()
         .enumerate()
         {
-            bands = bands.child(caption(format!("{name}  {v:+} dB")));
+            bands = bands.child(
+                caption(format!("{name}  {v:+} dB")).when(cfg!(target_os = "ios"), |d| {
+                    d.w(relative(0.55)).text_size(px(15.))
+                }),
+            );
             for (button_id, delta) in [("−", -1), ("+", 1)] {
                 bands = bands.child(
                     div()
                         .id(("band", i * 2 + usize::from(delta > 0)))
+                        .when(cfg!(target_os = "ios"), |d| {
+                            d.size(px(44.)).flex().items_center().justify_center()
+                        })
                         .text_color(rgb(BG))
                         .px(px(6.))
                         .bg(keycap(false))
@@ -721,7 +777,7 @@ impl Workspace {
         }
         div()
             .p(px(10.))
-            .bg(rgb(SIDE))
+            .bg(color(SIDE))
             .flex()
             .flex_col()
             .gap(px(7.))
@@ -746,11 +802,30 @@ impl Workspace {
             .my(px(12.))
             .px(px(10.))
             .border_1()
-            .border_color(rgb(EDGE))
-            .bg(rgb(GLASS))
-            .child(div().text_color(rgb(PHOSPHOR)).font_family(MONO).child(">"))
-            .child(div().flex_1().min_w_0().child(self.search.clone()))
-            .child(caption("⌘ K"));
+            .border_color(color(EDGE))
+            .bg(color(GLASS))
+            .child(
+                div()
+                    .text_color(color(PHOSPHOR))
+                    .font_family(MONO)
+                    .child(">"),
+            )
+            .child(div().flex_1().min_w_0().child(self.search.clone()));
+        #[cfg(not(target_os = "ios"))]
+        let command = command.child(caption("⌘ K"));
+        #[cfg(target_os = "ios")]
+        let command = command.child(
+            div()
+                .id("run-query")
+                .px(px(8.))
+                .py(px(12.))
+                .text_color(color(ACCENT))
+                .child("Run")
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.run(cx);
+                    crate::input::focus(w, &s.focus, cx);
+                })),
+        );
         let mut main = div()
             .flex_1()
             .min_w_0()
@@ -771,8 +846,8 @@ impl Workspace {
                                 .px(px(8.))
                                 .flex()
                                 .items_center()
-                                .bg(rgb(if i == s.choice_row { SELECTED } else { PANEL }))
-                                .hover(|s| s.bg(rgb(HOVER)))
+                                .bg(color(if i == s.choice_row { SELECTED } else { PANEL }))
+                                .hover(|s| s.bg(color(HOVER)))
                                 .cursor_pointer()
                                 .child(label(s.choices[i].0.clone()))
                                 .on_click(cx.listener(move |s, _, _, cx| s.choose(i, cx)))
@@ -783,7 +858,7 @@ impl Workspace {
             .h(px(25. * self.choices.len().min(6) as f32))
             .flex_none()
             .mx(px(20.))
-            .track_scroll(self.choice_scroll.clone());
+            .track_scroll(scroll_handle(&self.choice_scroll));
             main = main.child(matches);
         }
         let mut heading = div()
@@ -892,7 +967,7 @@ impl Workspace {
                     range.map(|r| s.row(r, cx)).collect()
                 }),
             )
-            .track_scroll(self.scroll.clone())
+            .track_scroll(scroll_handle(&self.scroll))
             .flex_1()
             .min_h_0();
             main = main.child(songs).child(line());
@@ -906,6 +981,10 @@ impl Workspace {
                 .h(px(40.))
                 .px(px(12.))
                 .bg(metal());
+            #[cfg(target_os = "ios")]
+            if self.page != Page::Hidden {
+                edit = edit.child(self.button("touch-play", "▶", Action::Play, true, cx));
+            }
             if self.page != Page::Hidden {
                 edit = edit
                     .child(self.button("play-next", "Play next", Action::Enqueue(true), false, cx))
@@ -963,7 +1042,7 @@ impl Workspace {
                     .child(
                         div()
                             .id("now-title")
-                            .text_color(rgb(PHOSPHOR))
+                            .text_color(color(PHOSPHOR))
                             .cursor_pointer()
                             .child(label(title))
                             .on_click(cx.listener(|s, _, _, cx| s.action(Action::NowPlaying, cx))),
@@ -1021,7 +1100,7 @@ impl Workspace {
             match k.key.as_str() {
                 "f" | "k" => {
                     self.now_view = false;
-                    w.focus(&self.search.read(cx).focus_handle(cx));
+                    crate::input::focus(w, &self.search.read(cx).focus_handle(cx), cx);
                 }
                 "j" => self.action(Action::NowPlaying, cx),
                 "e" => self.action(Action::Equalizer, cx),
@@ -1036,11 +1115,11 @@ impl Workspace {
             match k.key.as_str() {
                 "enter" => {
                     self.choose(self.choice_row, cx);
-                    w.focus(&self.focus);
+                    crate::input::focus(w, &self.focus, cx);
                 }
                 "escape" => {
                     self.go(self.page.clone(), cx);
-                    w.focus(&self.focus);
+                    crate::input::focus(w, &self.focus, cx);
                 }
                 "up" => self.choice_row = self.choice_row.saturating_sub(1),
                 _ => self.choice_row = (self.choice_row + 1).min(self.choices.len() - 1),
@@ -1051,11 +1130,11 @@ impl Workspace {
             match k.key.as_str() {
                 "enter" => {
                     self.run(cx);
-                    w.focus(&self.focus)
+                    crate::input::focus(w, &self.focus, cx)
                 }
                 "escape" => {
                     self.go(self.page.clone(), cx);
-                    w.focus(&self.focus)
+                    crate::input::focus(w, &self.focus, cx)
                 }
                 _ => return,
             }
@@ -1097,103 +1176,111 @@ impl Workspace {
 }
 impl Render for Workspace {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::theme::set_workout(self.lib.mode == Mode::Workout);
         let width: f32 = w.viewport_size().width.into();
-        let name = self.lib.name(&self.page);
-        let titlebar = self.breadcrumbs(cx);
-        let main = if self.now_view {
-            self.now_panel(width, cx)
-        } else {
-            self.library_panel(name, width, cx)
-        };
-        let mut shell = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
-            .text_size(px(13.))
-            .font_family(MONO)
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
-            .child(titlebar)
-            .child(line())
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.side(cx))
-                    .child(main),
-            );
-        if !self.message.is_empty() {
-            shell = shell.child(
-                div()
-                    .px(px(14.))
-                    .py(px(5.))
-                    .text_color(rgb(ACCENT))
-                    .child(self.message.clone()),
-            )
+        #[cfg(target_os = "ios")]
+        {
+            return self.phone(width, w, cx);
         }
-        if self.show_eq {
-            shell = shell.child(self.eq_panel(cx));
-        }
-        if self.inspector {
-            shell = shell.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(16.))
-                    .px(px(15.))
-                    .py(px(8.))
-                    .bg(rgb(SIDE))
-                    .child(caption(format!("Source   {}", self.source)))
-                    .child(caption(format!(
-                        "Active stream   {}",
-                        if self.active.is_empty() {
-                            "—"
-                        } else {
-                            &self.active
-                        }
-                    )))
-                    .child(self.button(
-                        "match",
-                        if self.matching {
-                            "✓ Match rate"
-                        } else {
-                            "Match rate: off"
-                        },
-                        Action::Match,
-                        false,
-                        cx,
-                    )),
-            )
-        }
-        if !self.now_view && self.current.is_some() {
-            shell = shell.child(self.timeline(cx));
-        }
-        if !self.now_view || self.display_track().is_none() {
-            shell = shell.child(line()).child(self.player(cx));
-        }
-        shell.child(
-            div()
-                .h(px(24.))
-                .flex_none()
-                .px(px(12.))
+        #[cfg(not(target_os = "ios"))]
+        {
+            let name = self.lib.name(&self.page);
+            let titlebar = self.breadcrumbs(cx);
+            let main = if self.now_view {
+                self.now_panel(width, cx)
+            } else {
+                self.library_panel(name, width, cx)
+            };
+            let mut shell = div()
+                .size_full()
                 .flex()
-                .justify_between()
-                .items_center()
-                .bg(rgb(STATUS))
-                .child(caption(if self.source.is_empty() {
-                    "Audio idle".into()
-                } else {
-                    if self.active.is_empty() {
-                        self.source.clone()
+                .flex_col()
+                .bg(color(BG))
+                .text_color(color(TEXT))
+                .text_size(px(13.))
+                .font_family(MONO)
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::key))
+                .child(titlebar)
+                .child(line())
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.side(cx))
+                        .child(main),
+                );
+            if !self.message.is_empty() {
+                shell = shell.child(
+                    div()
+                        .px(px(14.))
+                        .py(px(5.))
+                        .text_color(color(ACCENT))
+                        .child(self.message.clone()),
+                )
+            }
+            if self.show_eq {
+                shell = shell.child(self.eq_panel(cx));
+            }
+            if self.inspector {
+                shell = shell.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(16.))
+                        .px(px(15.))
+                        .py(px(8.))
+                        .bg(color(SIDE))
+                        .child(caption(format!("Source   {}", self.source)))
+                        .child(caption(format!(
+                            "Active stream   {}",
+                            if self.active.is_empty() {
+                                "—"
+                            } else {
+                                &self.active
+                            }
+                        )))
+                        .child(self.button(
+                            "match",
+                            if self.matching {
+                                "✓ Match rate"
+                            } else {
+                                "Match rate: off"
+                            },
+                            Action::Match,
+                            false,
+                            cx,
+                        )),
+                )
+            }
+            if !self.now_view && self.current.is_some() {
+                shell = shell.child(self.timeline(cx));
+            }
+            if !self.now_view || self.display_track().is_none() {
+                shell = shell.child(line()).child(self.player(cx));
+            }
+            shell.child(
+                div()
+                    .h(px(24.))
+                    .flex_none()
+                    .px(px(12.))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .bg(color(STATUS))
+                    .child(caption(if self.source.is_empty() {
+                        "Audio idle".into()
                     } else {
-                        format!("{}  ·  {}", self.source, self.active)
-                    }
-                }))
-                .child(caption(self.output.clone())),
-        )
+                        if self.active.is_empty() {
+                            self.source.clone()
+                        } else {
+                            format!("{}  ·  {}", self.source, self.active)
+                        }
+                    }))
+                    .child(caption(self.output.clone())),
+            )
+        }
     }
 }
 fn short_title(s: &str) -> String {
@@ -1204,4 +1291,13 @@ fn short_title(s: &str) -> String {
         .next()
         .unwrap_or(s)
         .to_owned()
+}
+
+#[cfg(target_os = "ios")]
+fn scroll_handle(handle: &UniformListScrollHandle) -> &UniformListScrollHandle {
+    handle
+}
+#[cfg(not(target_os = "ios"))]
+fn scroll_handle(handle: &UniformListScrollHandle) -> UniformListScrollHandle {
+    handle.clone()
 }

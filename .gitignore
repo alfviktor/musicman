@@ -13,3 +13,8 @@
 /opened-files.json
 /queue.json
 /equalizer.json
+/ios/Local.xcconfig
+/ios/target/
+/ios/**/xcuserdata/
+/mode.json
+/workout-curation.json

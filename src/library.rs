@@ -13,6 +13,18 @@ pub fn home() -> PathBuf {
 pub fn cache() -> PathBuf {
     home().join("Library/Caches/inc.zeroone.Pocketwheel")
 }
+pub fn cover_path(id: &str) -> PathBuf {
+    #[cfg(target_os = "ios")]
+    if let Some(folder) = id
+        .strip_prefix("file:///Imports/")
+        .and_then(|s| s.split('/').next())
+        && folder.len() == 36
+        && folder.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+    {
+        return cache().join("covers-v1").join(format!("{folder}.jpg"));
+    }
+    cache().join("covers-v1").join(format!("{id}.jpg"))
+}
 pub fn settings() -> PathBuf {
     home().join("Library/Application Support/Pocketwheel")
 }
@@ -54,6 +66,8 @@ pub struct Track {
     pub package: Option<String>,
     pub genre: Option<String>,
     pub year: Option<i32>,
+    #[serde(default)]
+    pub play_count: u32,
 }
 impl Track {
     pub fn loose(url: &str) -> Self {
@@ -78,6 +92,7 @@ impl Track {
             package: None,
             genre: None,
             year: None,
+            play_count: 0,
         }
     }
 }
@@ -212,6 +227,26 @@ pub enum Page {
     Queue,
     Files,
 }
+#[derive(Default, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Work,
+    Workout,
+}
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Work => "Work",
+            Self::Workout => "Workout",
+        }
+    }
+    pub fn curation_file(self) -> &'static str {
+        match self {
+            Self::Work => "curation.json",
+            Self::Workout => "workout-curation.json",
+        }
+    }
+}
 #[derive(Default)]
 pub struct Library {
     pub data: Index,
@@ -223,6 +258,10 @@ pub struct Library {
     pub queue: Queue,
     terms: Vec<String>,
     work: HashSet<usize>,
+    pub mode: Mode,
+    other_picks: Vec<Pick>,
+    other_curation: Curation,
+    workout_rows: Vec<usize>,
     pub files: Vec<usize>,
 }
 impl Library {
@@ -304,6 +343,16 @@ impl Library {
             }
             c
         });
+        let rotation = crate::workout::Rotation::build(&s.data, &s.ids);
+        s.workout_rows = rotation.rows;
+        s.other_picks = rotation.picks;
+        s.other_curation = optional("workout-curation.json")?.unwrap_or_else(|| Curation {
+            playlists: rotation.playlists,
+            ..Default::default()
+        });
+        if optional::<Mode>("mode.json")? == Some(Mode::Workout) {
+            s.switch_mode(Mode::Workout);
+        }
         for t in optional::<Vec<Track>>("opened-files.json")?.unwrap_or_default() {
             if t.id.starts_with("file://") {
                 s.add_file(t);
@@ -343,17 +392,37 @@ impl Library {
             return i;
         }
         let i = self.data.tracks.len();
-        self.terms.push(fold(&t.title));
+        self.terms
+            .push(fold(&format!("{} {} {}", t.title, t.artist, t.album)));
+        if !t.album.is_empty() {
+            self.albums
+                .entry((t.album_artist.clone(), t.album.clone()))
+                .or_default()
+                .push(i);
+        }
         self.ids.insert(t.id.clone(), i);
         self.data.tracks.push(t);
         self.files.push(i);
         i
     }
+    pub fn switch_mode(&mut self, mode: Mode) {
+        if self.mode == mode {
+            return;
+        }
+        std::mem::swap(&mut self.picks, &mut self.other_picks);
+        std::mem::swap(&mut self.c, &mut self.other_curation);
+        self.mode = mode;
+        self.rebuild();
+    }
     pub fn rebuild(&mut self) {
         self.work.clear();
-        for p in &self.picks {
-            if let Some(rows) = self.albums.get(&(p.artist.clone(), p.album.clone())) {
-                self.work.extend(rows)
+        if self.mode == Mode::Workout {
+            self.work.extend(&self.workout_rows);
+        } else {
+            for p in &self.picks {
+                if let Some(rows) = self.albums.get(&(p.artist.clone(), p.album.clone())) {
+                    self.work.extend(rows)
+                }
             }
         }
         for m in &self.data.playlists {
@@ -411,6 +480,11 @@ impl Library {
                 .copied()
                 .collect(),
         };
+        if self.mode == Mode::Workout && matches!(p, Page::Work | Page::WorkTracks) {
+            let ranked: HashSet<_> = self.workout_rows.iter().copied().collect();
+            rows.retain(|i| !ranked.contains(i));
+            rows.splice(..0, self.workout_rows.iter().copied());
+        }
         let query = fold(q);
         let words: Vec<_> = query.split_whitespace().collect();
         rows.retain(|&i| {
@@ -448,8 +522,8 @@ impl Library {
     }
     pub fn name(&self, p: &Page) -> String {
         match p {
-            Page::Work => "Work music".into(),
-            Page::WorkTracks => "Work tracks".into(),
+            Page::Work => format!("{} music", self.mode.name()),
+            Page::WorkTracks => format!("{} tracks", self.mode.name()),
             Page::Group(g) => g.clone(),
             Page::Album(_, b) => b.clone(),
             Page::Playlist(i) => self.data.playlists[*i].name.clone(),

@@ -4,6 +4,7 @@ mod input;
 mod library;
 mod theme;
 mod view;
+mod workout;
 mod workspace;
 use gpui::*;
 use serde_json::{Value, json};
@@ -49,10 +50,17 @@ fn check(rx: async_channel::Receiver<Value>) -> Result<(), String> {
         audio::send("refresh", Value::Null);
         wait(&rx, "library")?;
     }
-    let s = library::Library::load().map_err(|e| e.to_string())?;
+    let mut s = library::Library::load().map_err(|e| e.to_string())?;
+    if std::env::args().any(|arg| arg == "--workout") {
+        s.switch_mode(library::Mode::Workout);
+        for pick in &s.picks {
+            println!("{} · {} — {}", pick.group, pick.artist, pick.album);
+        }
+    }
     println!(
-        "Library: {} songs. Work: {}. Curated releases: {}. Replay playlists: {}.",
+        "Library: {} songs. {}: {}. Curated releases: {}. Replay playlists: {}.",
         s.data.tracks.len(),
+        s.mode.name(),
         s.rows(&library::Page::Work, "").len(),
         s.picks.len(),
         s.data

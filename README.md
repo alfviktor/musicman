@@ -6,7 +6,13 @@ Musicman plays your local files and Apple Music library while Music.app is close
 
 The interface is written in Rust with GPUI, the framework behind Zed. A Swift adapter connects to MusicKit, iTunesLibrary, AVFAudio and Core Audio in the same process.
 
-## Build
+## iPhone
+
+The iPhone development build shares the Rust player with the Mac app. It has a vertical album feed, touch controls and a dedicated player. See [iPhone setup and device testing](ios/README.md).
+
+**Work** opens the dark listening room. **Workout** opens a light player with training rotation, drum-and-bass picks and frequently played recordings. Changing modes keeps the current queue and playback position.
+
+## Build for Mac
 
 Use macOS 14 or later with Rust, Python 3, Xcode and its Metal compiler installed. If Xcode reports a missing Metal toolchain, run `xcodebuild -downloadComponent MetalToolchain`.
 
