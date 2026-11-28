@@ -807,6 +807,7 @@ impl Workspace {
     fn rating_controls(&self, track: &crate::library::Track, cx: &mut Context<Self>) -> Div {
         let current = self.ratings.get(&track.id).copied().unwrap_or(0);
         let mut label = div()
+            .min_h(px(44.))
             .flex()
             .items_center()
             .justify_between()
