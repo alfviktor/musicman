@@ -6,6 +6,8 @@ mod eq;
 mod input;
 #[path = "../../src/library.rs"]
 mod library;
+#[path = "../../src/search.rs"]
+mod search;
 #[path = "../../src/theme.rs"]
 mod theme;
 #[path = "../../src/view.rs"]

@@ -247,6 +247,17 @@ impl TextInput {
             .unwrap_or(self.content.len())
     }
 
+    pub fn set_query(&mut self, query: &str, dedicated: bool) {
+        self.reset();
+        self.placeholder = if dedicated {
+            "Song, artist or album…"
+        } else {
+            "Find music or enter a command…"
+        }
+        .into();
+        self.content = query.to_owned().into();
+        self.selected_range = query.len()..query.len();
+    }
     pub fn reset(&mut self) {
         self.content = "".into();
         self.selected_range = 0..0;
@@ -301,7 +312,7 @@ impl EntityInputHandler for TextInput {
         &mut self,
         range_utf16: Option<Range<usize>>,
         new_text: &str,
-        _: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let range = range_utf16

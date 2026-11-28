@@ -123,6 +123,7 @@ pub struct Curation {
     pub exclude_rap: bool,
     pub rap_recordings: HashSet<String>,
     pub shelves: Vec<Shelf>,
+    pub primary_shelf: Option<String>,
     pub included: HashSet<String>,
     pub excluded: HashSet<String>,
     pub hidden: HashSet<String>,
@@ -228,6 +229,25 @@ impl Queue {
         };
         self.ids.splice(i..i, ids);
     }
+    pub fn move_entry(&mut self, from: usize, to: usize) -> bool {
+        if from == to || from >= self.ids.len() || to >= self.ids.len() {
+            return false;
+        }
+        let entry = self.ids.remove(from);
+        self.ids.insert(to, entry);
+        self.position = self.position.map(|p| {
+            if p == from {
+                to
+            } else if from < p && p <= to {
+                p - 1
+            } else if to <= p && p < from {
+                p + 1
+            } else {
+                p
+            }
+        });
+        true
+    }
     pub fn remove(&mut self, i: usize) {
         if i < self.ids.len() && Some(i) != self.position {
             self.ids.remove(i);
@@ -247,6 +267,7 @@ pub enum Page {
     Album(String, String),
     Playlist(usize),
     All,
+    Search,
     Hidden,
     Queue,
     Files,
@@ -281,6 +302,7 @@ pub struct Library {
     pub replay: HashMap<(String, String), Vec<String>>,
     pub queue: Queue,
     terms: Vec<String>,
+    search_index: Vec<crate::search::Entry>,
     work: HashSet<usize>,
     pub mode: Mode,
     other_picks: Vec<Pick>,
@@ -301,6 +323,7 @@ impl Library {
                 .entry((t.album_artist.clone(), t.album.clone()))
                 .or_default()
                 .push(i);
+            s.search_index.push(crate::search::Entry::new(t));
             s.terms
                 .push(fold(&format!("{} {} {}", t.title, t.artist, t.album)));
         }
@@ -386,12 +409,20 @@ impl Library {
                 }
             }
         }
-        s.other_picks.extend(
-            rotation
-                .picks
-                .into_iter()
-                .filter(|p| !releases.contains(&(p.artist.clone(), p.album.clone()))),
-        );
+        let focused = s.other_curation.primary_shelf.as_ref().is_some_and(|name| {
+            s.other_curation
+                .shelves
+                .iter()
+                .any(|shelf| shelf.name == *name)
+        });
+        if !focused {
+            s.other_picks.extend(
+                rotation
+                    .picks
+                    .into_iter()
+                    .filter(|p| !releases.contains(&(p.artist.clone(), p.album.clone()))),
+            );
+        }
         if use_default_pins {
             s.other_curation.playlists = rotation.playlists;
         }
@@ -437,6 +468,7 @@ impl Library {
             return i;
         }
         let i = self.data.tracks.len();
+        self.search_index.push(crate::search::Entry::new(&t));
         self.terms
             .push(fold(&format!("{} {} {}", t.title, t.artist, t.album)));
         if !t.album.is_empty() {
@@ -506,7 +538,15 @@ impl Library {
         }
     }
     pub fn rows(&self, p: &Page, q: &str) -> Vec<usize> {
+        if self.mode == Mode::Workout
+            && matches!(p, Page::Work | Page::WorkTracks)
+            && let Some(name) = &self.c.primary_shelf
+            && self.c.shelves.iter().any(|shelf| shelf.name == *name)
+        {
+            return self.rows(&Page::Group(name.clone()), q);
+        }
         let mut rows: Vec<usize> = match p {
+            Page::Search => return self.search(q),
             Page::All | Page::Hidden | Page::Work | Page::WorkTracks => {
                 (0..self.data.tracks.len()).collect()
             }
@@ -578,6 +618,36 @@ impl Library {
         });
         rows
     }
+    fn search(&self, text: &str) -> Vec<usize> {
+        let Some(query) = crate::search::Query::new(text) else {
+            return Vec::new();
+        };
+        let mut matches: Vec<_> = self
+            .search_index
+            .iter()
+            .enumerate()
+            .filter_map(|(i, entry)| {
+                let score = query.score(entry)?;
+                let t = &self.data.tracks[i];
+                if self.c.hidden.contains(&t.id)
+                    || (self.mode == Mode::Workout && self.c.filters_rap(t))
+                {
+                    return None;
+                }
+                Some((
+                    std::cmp::Reverse((score, self.work.contains(&i), t.play_count)),
+                    i,
+                ))
+            })
+            .collect();
+        const LIMIT: usize = 150;
+        if matches.len() > LIMIT {
+            matches.select_nth_unstable(LIMIT);
+            matches.truncate(LIMIT);
+        }
+        matches.sort_unstable();
+        matches.into_iter().map(|(_, i)| i).collect()
+    }
     pub fn cover_id(&self, a: &str, b: &str) -> Option<&str> {
         self.albums
             .get(&(a.into(), b.into()))
@@ -647,11 +717,16 @@ impl Library {
     pub fn name(&self, p: &Page) -> String {
         match p {
             Page::Work => format!("{} music", self.mode.name()),
-            Page::WorkTracks => format!("{} tracks", self.mode.name()),
+            Page::WorkTracks => self
+                .c
+                .primary_shelf
+                .clone()
+                .unwrap_or_else(|| format!("{} tracks", self.mode.name())),
             Page::Group(g) => g.clone(),
             Page::Album(_, b) => b.clone(),
             Page::Playlist(i) => self.data.playlists[*i].name.clone(),
             Page::All => "All songs".into(),
+            Page::Search => "Search".into(),
             Page::Hidden => "Hidden songs".into(),
             Page::Queue => "Queue".into(),
             Page::Files => "Opened files".into(),
@@ -785,12 +860,45 @@ mod tests {
         );
         lib.picks.clear();
         assert_eq!(lib.shelf_names(), ["Producer"]);
+        lib.c.shelves.push(Shelf {
+            name: "Workout mix".into(),
+            albums: vec![],
+            tracks: vec!["remix".into()],
+        });
+        lib.c.primary_shelf = Some("Workout mix".into());
+        assert_eq!(lib.rows(&Page::Work, ""), [2]);
+        assert_eq!(lib.rows(&Page::WorkTracks, ""), [2]);
+        assert_eq!(lib.rows(&Page::Group("Producer".into()), ""), [0, 2]);
         assert_eq!(lib.rows(&Page::Queue, ""), [1, 0]);
         lib.switch_mode(Mode::Work);
         assert_eq!(lib.rows(&Page::All, ""), [0, 1, 2, 3, 4]);
         assert_eq!(lib.rows(&Page::Playlist(0), ""), [4]);
     }
 
+    #[test]
+    fn dragging_preserves_the_playing_occurrence_and_bookmark() {
+        let mut q = Queue {
+            ids: ["a", "a", "b", "c"].map(String::from).to_vec(),
+            position: Some(1),
+            bookmark: Some(Bookmark {
+                id: "a".into(),
+                seconds: 18.,
+                duration: 90.,
+            }),
+            ..Default::default()
+        };
+        assert!(q.move_entry(1, 3));
+        assert_eq!(q.position, Some(3));
+        assert_eq!(q.ids, ["a", "b", "c", "a"]);
+        assert!(q.move_entry(0, 3));
+        assert_eq!(q.position, Some(2));
+        assert_eq!(q.ids, ["b", "c", "a", "a"]);
+        assert!(q.move_entry(3, 0));
+        assert_eq!(q.position, Some(3));
+        assert_eq!(q.resume_point().unwrap().seconds, 18.);
+        assert!(!q.move_entry(7, 0));
+        assert!(!q.move_entry(0, 0));
+    }
     #[test]
     fn hidden_playing_row_preserves_queue_indices() {
         let mut lib = Library::default();

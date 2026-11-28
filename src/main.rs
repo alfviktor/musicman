@@ -2,6 +2,7 @@ mod audio;
 mod eq;
 mod input;
 mod library;
+mod search;
 mod theme;
 mod view;
 mod workout;

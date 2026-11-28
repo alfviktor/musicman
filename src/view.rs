@@ -9,6 +9,25 @@ use crate::{
     workspace::{Action, Workspace},
 };
 use gpui::{prelude::*, *};
+#[cfg(not(target_os = "ios"))]
+#[derive(Clone)]
+struct QueueHandle {
+    from: usize,
+    id: String,
+    count: usize,
+    title: String,
+}
+#[cfg(not(target_os = "ios"))]
+impl Render for QueueHandle {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(12.))
+            .py(px(6.))
+            .bg(color(SELECTED))
+            .text_color(color(TEXT))
+            .child(self.title.clone())
+    }
+}
 fn line() -> Div {
     div().h(px(1.)).w_full().bg(color(EDGE)).flex_shrink_0()
 }
@@ -84,7 +103,12 @@ impl Workspace {
             .child(label(title))
             .on_click(cx.listener(move |s, _, w, cx| {
                 s.go(p.clone(), cx);
-                crate::input::focus(w, &s.focus, cx)
+                let focus = if p == Page::Search {
+                    s.search.read(cx).focus_handle(cx)
+                } else {
+                    s.focus.clone()
+                };
+                crate::input::focus(w, &focus, cx)
             }))
     }
     fn mode_switch(&self, cx: &mut Context<Self>) -> Div {
@@ -138,6 +162,7 @@ impl Workspace {
             .gap(px(2.))
             .child(self.mode_switch(cx))
             .child(rack::faceplate("LIBRARY"))
+            .child(self.nav(5, "⌕", "Search".into(), Page::Search, cx))
             .child(self.nav(0, "▦", self.lib.name(&Page::Work), Page::Work, cx))
             .child(self.nav(
                 1,
@@ -452,6 +477,29 @@ impl Workspace {
                     .text_right()
                     .child(caption(clock(t.seconds))),
             )
+            .when(self.page == Page::Search, |mut row| {
+                for (key, title, next) in [
+                    ("result-next", "Next", true),
+                    ("result-queue", "+ Queue", false),
+                ] {
+                    row = row.child(
+                        div()
+                            .id((key, r))
+                            .px(px(5.))
+                            .text_color(color(ACCENT))
+                            .child(title)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.add(vec![i], next);
+                                cx.notify();
+                            })),
+                    );
+                }
+                row
+            })
+            .when(self.page == Page::Queue, |row| {
+                self.desktop_queue_drag(row, r, cx)
+            })
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 s.select(r, e.modifiers().shift, e.modifiers().platform);
                 crate::input::focus(w, &s.focus, cx);
@@ -460,6 +508,51 @@ impl Workspace {
                 }
                 cx.notify()
             }))
+    }
+    #[cfg(not(target_os = "ios"))]
+    fn desktop_queue_drag(
+        &self,
+        row: Stateful<Div>,
+        r: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = &self.lib.data.tracks[self.rows[r]];
+        let payload = QueueHandle {
+            from: r,
+            id: t.id.clone(),
+            count: self.rows.len(),
+            title: t.title.clone(),
+        };
+        row.child(
+            div()
+                .id(("queue-handle", r))
+                .w(px(26.))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(CursorStyle::OpenHand)
+                .text_color(color(DIM))
+                .child("≡")
+                .on_drag(payload, |drag, _, _, cx| cx.new(|_| drag.clone())),
+        )
+        .drag_over::<QueueHandle>(|d, _, _, _| {
+            d.bg(color(SELECTED))
+                .border_b_2()
+                .border_color(color(ACCENT))
+        })
+        .on_drop(cx.listener(move |s, drag: &QueueHandle, _, cx| {
+            s.move_queue_entry(drag.from, r, &drag.id, drag.count, cx);
+        }))
+    }
+    #[cfg(target_os = "ios")]
+    fn desktop_queue_drag(
+        &self,
+        row: Stateful<Div>,
+        _: usize,
+        _: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        row
     }
     fn edit_menu(&self, cx: &mut Context<Self>) -> Div {
         let mut bar = div()
@@ -928,11 +1021,22 @@ impl Workspace {
                 cx,
             ));
         }
-        if !self.rows.is_empty() && self.page != Page::Hidden {
+        if !self.rows.is_empty() && !matches!(self.page, Page::Hidden | Page::Search) {
             heading =
                 heading.child(self.button("shuffle", "Shuffle + loop", Action::Shuffle, false, cx))
         }
         main = main.child(heading);
+        if self.page == Page::Search && self.rows.is_empty() {
+            return main.child(
+                div()
+                    .px(px(20.))
+                    .child(caption(if self.query.trim().is_empty() {
+                        "Search your library by song, artist or album."
+                    } else {
+                        "No matching tracks"
+                    })),
+            );
+        }
         if home {
             main = main.child(self.home_shelves(&cards, width, cx));
         } else {
@@ -1101,6 +1205,11 @@ impl Workspace {
         if k.modifiers.platform {
             match k.key.as_str() {
                 "f" | "k" => {
+                    if k.key.as_str() == "f" {
+                        self.go(Page::Search, cx);
+                    } else if self.page == Page::Search {
+                        self.go(Page::Work, cx);
+                    }
                     self.now_view = false;
                     crate::input::focus(w, &self.search.read(cx).focus_handle(cx), cx);
                 }
@@ -1130,6 +1239,14 @@ impl Workspace {
                 .scroll_to_item(self.choice_row, ScrollStrategy::Center);
         } else if text {
             match k.key.as_str() {
+                "enter" if self.page == Page::Search => {
+                    if !self.rows.is_empty() {
+                        self.select(0, false, false);
+                    }
+                    crate::input::focus(w, &self.focus, cx);
+                    #[cfg(target_os = "ios")]
+                    w.dismiss_virtual_keyboard();
+                }
                 "enter" => {
                     self.run(cx);
                     crate::input::focus(w, &self.focus, cx)

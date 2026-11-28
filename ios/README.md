@@ -13,11 +13,22 @@ The first build downloads a checksum-verified Zed source archive. GPUI’s iOS b
 
 ## Using the player
 
-Choose **Apple Music** to load your library or **Import files** to copy audio into the app. Tap a title to play, or its **···** button to queue, keep or hide it. The library feed opens albums with a tap. In the search field, choose **Find** to filter titles or **Run command** for instructions such as `repeat one`. In a nested view, Back and the edge swipe return to the previous page.
+Choose **Apple Music** to load your library or **Import files** to copy audio into the app. Tap a title to play, or its **···** button to queue, keep or hide it. The library feed opens albums with a tap. Open **Search** and type any part of a song, artist or album. Results update as you type and tolerate misspellings and transposed letters. **Next** inserts a result after the current track. **+ Queue** appends it. In **Queue**, drag the ≡ handle to reorder a recording. The library command field still accepts instructions such as `repeat one`. In a nested view, Back and the edge swipe return to the previous page.
 
 **Work** and **Workout** select a collection and change the whole player’s appearance. Both use the same playback queue. Workout ranks recordings using Replay appearances, play counts where available, membership in training and DnB playlists, and artist affinity. The player remembers your mode, queue, position and EQ. After launch, press Play to resume.
 
 In **Player**, the timeline and transport stay within reach while the sleeve and track details scroll. **Signal** shows source and output separately. Apple Music’s active variant is optional. **EQ** processes imported files. MusicKit manages its own audio path. Rate matching requests a supported wired output rate and checks the resulting session rate. [MusicKit active audio variant](https://developer.apple.com/documentation/musickit/musicplayer/state-swift.class/audiovariant)
+
+## Listening history and ratings
+
+The five numbered buttons under **Your rating** in Player save a score for the displayed recording. Tap a different number to change it or **Clear** to remove it. Ratings stay with that recording across Work and Workout.
+
+Musicman keeps a SQLite database in the app’s local storage. A play starts when playback advances. Listening time follows the playing clock across pauses and seeks. The report counts deliberate Next actions as skips and shows how many happened before 30 seconds of listening. Pauses, interruptions, track replacements and technical failures are recorded separately. A paired Mac can retrieve the data from a development build through Xcode’s device connection.
+
+```sh
+python3 ios/listening-insights.py --device "Your iPhone" --mode Workout --sort skips
+python3 ios/listening-insights.py --device "Your iPhone" --ratings
+```
 
 ## Personal development builds
 

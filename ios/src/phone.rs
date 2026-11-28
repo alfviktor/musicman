@@ -1,5 +1,16 @@
 use super::*;
 
+unsafe extern "C" {
+    fn pw_library_search_field(
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        workout: bool,
+        query: *const std::ffi::c_char,
+    );
+}
+
 fn pane(id: &'static str) -> Stateful<Div> {
     div()
         .id(id)
@@ -19,8 +30,11 @@ fn heading(title: impl Into<SharedString>) -> Div {
         .child(title.into())
 }
 fn touch_key(id: impl Into<ElementId>, title: impl Into<SharedString>, lit: bool) -> Stateful<Div> {
+    let title = title.into();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(title.clone())
         .h(px(50.))
         .flex_1()
         .flex()
@@ -32,7 +46,7 @@ fn touch_key(id: impl Into<ElementId>, title: impl Into<SharedString>, lit: bool
         .text_color(rgb(BG))
         .font_weight(FontWeight::BOLD)
         .text_size(px(15.))
-        .child(title.into())
+        .child(title)
 }
 
 impl Workspace {
@@ -216,7 +230,10 @@ impl Workspace {
             .lib
             .shelf_names()
             .into_iter()
-            .filter(|name| !cards.iter().any(|p| p.group == *name))
+            .filter(|name| {
+                self.lib.c.primary_shelf.as_deref() != Some(*name)
+                    && !cards.iter().any(|p| p.group == *name)
+            })
             .enumerate()
         {
             feed = feed.child(self.destination(
@@ -381,13 +398,64 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .when(!self.back.is_empty() && self.page != Page::Queue, |d| {
-                            d.child(self.button("phone-back", "‹ Back", Action::Back, false, cx))
-                        })
+                        .when(
+                            !self.back.is_empty()
+                                && !matches!(self.page, Page::Queue | Page::Search),
+                            |d| {
+                                d.child(self.button(
+                                    "phone-back",
+                                    "‹ Back",
+                                    Action::Back,
+                                    false,
+                                    cx,
+                                ))
+                            },
+                        )
                         .child(heading(self.lib.name(&self.page))),
                 )
-                .child(self.phone_search(cx)),
+                .when(self.page == Page::Search, |d| {
+                    let workout = self.lib.mode == Mode::Workout;
+                    let query =
+                        std::ffi::CString::new(self.query.replace('\0', "")).unwrap_or_default();
+                    d.child(
+                        div()
+                            .w_full()
+                            .h(px(48.))
+                            .border_1()
+                            .border_color(color(EDGE))
+                            .bg(color(GLASS))
+                            .px(px(10.))
+                            .child(
+                                canvas(
+                                    |_, _, _| (),
+                                    move |bounds, _, _, _| unsafe {
+                                        pw_library_search_field(
+                                            bounds.origin.x.into(),
+                                            bounds.origin.y.into(),
+                                            bounds.size.width.into(),
+                                            bounds.size.height.into(),
+                                            workout,
+                                            query.as_ptr(),
+                                        );
+                                    },
+                                )
+                                .size_full(),
+                            ),
+                    )
+                })
+                .when(!matches!(self.page, Page::Search | Page::Queue), |d| {
+                    d.child(self.phone_search(cx))
+                }),
         );
+        if self.page == Page::Search && self.rows.is_empty() {
+            return content.child(div().px(px(14.)).text_color(color(DIM)).child(
+                if self.query.trim().is_empty() {
+                    "Search your library by song, artist or album."
+                } else {
+                    "No matching tracks"
+                },
+            ));
+        }
         if !self.choices.is_empty() {
             return content.child(
                 uniform_list(
@@ -411,7 +479,8 @@ impl Workspace {
                 .flex_1(),
             );
         }
-        if !self.rows.is_empty() && self.page != Page::Hidden {
+        if !self.rows.is_empty() && !matches!(self.page, Page::Hidden | Page::Search | Page::Queue)
+        {
             content = content.child(div().px(px(12.)).pb(px(8.)).flex().child(self.phone_action(
                 "mix-tracks",
                 "Shuffle + loop",
@@ -420,69 +489,118 @@ impl Workspace {
                 cx,
             )));
         }
-        content = content.child(
-            uniform_list(
-                "phone-tracks",
-                self.rows.len(),
-                cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .map(|r| {
-                            let t = &s.lib.data.tracks[s.rows[r]];
-                            div()
-                                .w_full()
-                                .h(px(70.))
-                                .flex()
-                                .items_center()
-                                .border_b_1()
-                                .border_color(color(EDGE))
-                                .bg(color(if s.selection.contains(&r) {
+        let list = uniform_list(
+            "phone-tracks",
+            self.rows.len(),
+            cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|r| {
+                        let index = s.rows[r];
+                        let t = &s.lib.data.tracks[index];
+                        let target = s
+                            .queue_drag
+                            .as_ref()
+                            .is_some_and(|d| d.to == r && d.from != r);
+                        div()
+                            .w_full()
+                            .h(px(70.))
+                            .flex()
+                            .items_center()
+                            .border_b_1()
+                            .border_color(color(EDGE))
+                            .when(
+                                s.page == Page::Queue && s.lib.queue.position == Some(r),
+                                |row| row.border_l_2().border_color(color(ACCENT)),
+                            )
+                            .when(target, |row| row.border_t_2().border_color(color(ACCENT)))
+                            .bg(color(
+                                if s.queue_drag.as_ref().is_some_and(|d| d.from == r)
+                                    || s.selection.contains(&r)
+                                {
                                     SELECTED
                                 } else {
                                     GLASS
-                                }))
-                                .child(
-                                    div()
-                                        .id(("play-track", r))
-                                        .h_full()
-                                        .px(px(15.))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .justify_center()
-                                        .gap(px(3.))
-                                        .child(
-                                            div()
-                                                .text_size(px(18.))
-                                                .truncate()
-                                                .text_color(color(PHOSPHOR))
-                                                .child(t.title.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(14.))
-                                                .truncate()
-                                                .text_color(color(DIM))
-                                                .child(
-                                                    [t.artist.as_str(), t.album.as_str()]
-                                                        .into_iter()
-                                                        .filter(|s| !s.is_empty())
-                                                        .collect::<Vec<_>>()
-                                                        .join(" · "),
-                                                ),
-                                        )
-                                        .on_click(cx.listener(move |s, _, _, cx| {
-                                            s.select(r, false, false);
-                                            s.menu = false;
-                                            if s.page != Page::Hidden {
-                                                s.play_row(r);
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .id(("play-track", r))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Play {} by {}", t.title, t.artist))
+                                    .h_full()
+                                    .px(px(15.))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .gap(px(3.))
+                                    .child(
+                                        div()
+                                            .text_size(px(18.))
+                                            .truncate()
+                                            .text_color(color(PHOSPHOR))
+                                            .child(t.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(14.))
+                                            .truncate()
+                                            .text_color(color(DIM))
+                                            .child(
+                                                [t.artist.as_str(), t.album.as_str()]
+                                                    .into_iter()
+                                                    .filter(|s| !s.is_empty())
+                                                    .collect::<Vec<_>>()
+                                                    .join(" · "),
+                                            ),
+                                    )
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.select(r, false, false);
+                                        s.menu = false;
+                                        if s.page != Page::Hidden {
+                                            s.play_row(r);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(s.page == Page::Search, |mut row| {
+                                for (id, title, next) in [
+                                    ("search-next", "Next", true),
+                                    ("search-append", "+ Queue", false),
+                                ] {
+                                    row = row.child(
+                                        div()
+                                            .id((id, r))
+                                            .role(Role::Button)
+                                            .aria_label(format!(
+                                                "{} {}",
+                                                if next { "Play next" } else { "Add to queue" },
+                                                t.title
+                                            ))
+                                            .px(px(8.))
+                                            .min_w(px(44.))
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(14.))
+                                            .text_color(color(ACCENT))
+                                            .child(title)
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                s.add(vec![index], next);
+                                                cx.notify();
+                                            })),
+                                    );
+                                }
+                                row
+                            })
+                            .when(s.page != Page::Search, |row| {
+                                row.child(
                                     div()
                                         .id(("options", r))
+                                        .role(Role::Button)
+                                        .aria_label(format!("Options for {}", t.title))
                                         .w(px(58.))
                                         .h_full()
                                         .flex()
@@ -497,13 +615,49 @@ impl Workspace {
                                             cx.notify();
                                         })),
                                 )
-                        })
-                        .collect()
+                            })
+                            .when(s.page == Page::Queue, |row| {
+                                row.child(
+                                    div()
+                                        .id(("queue-drag-handle", r))
+                                        .role(Role::Button)
+                                        .aria_label(format!("Reorder {}", t.title))
+                                        .aria_description(
+                                            "Drag up or down. Activate for move controls.",
+                                        )
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            s.select(r, false, false);
+                                            s.menu = true;
+                                            cx.notify()
+                                        }))
+                                        .w(px(52.))
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(24.))
+                                        .text_color(color(DIM))
+                                        .child("≡"),
+                                )
+                            })
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .flex_1()
+        .min_h_0();
+        content = content.child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(list)
+                .when(self.page == Page::Queue, |d| {
+                    d.child(self.queue_drag_surface(cx))
                 }),
-            )
-            .track_scroll(&self.scroll)
-            .flex_1()
-            .min_h_0(),
         );
         if self.menu {
             let mut actions = div()
@@ -526,6 +680,22 @@ impl Workspace {
                     actions = actions.child(self.button(id, title, action, false, cx));
                 }
                 if self.page == Page::Queue {
+                    if let Some(&from) = self.selection.first() {
+                        for (label, to) in [
+                            ("Move up", from.checked_sub(1)),
+                            ("Move down", from.checked_add(1)),
+                        ] {
+                            if let Some(to) = to.filter(|n| *n < self.rows.len()) {
+                                let id = self.lib.queue.ids[from].clone();
+                                let count = self.rows.len();
+                                actions = actions.child(touch_key(label, label, false).on_click(
+                                    cx.listener(move |s, _, _, cx| {
+                                        s.move_queue_entry(from, to, &id, count, cx);
+                                    }),
+                                ));
+                            }
+                        }
+                    }
                     actions =
                         actions.child(self.button("remove", "Remove", Action::Remove, false, cx));
                 }
@@ -538,6 +708,147 @@ impl Workspace {
         }
         content
     }
+    fn queue_drag_surface(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = cx.entity().downgrade();
+        let drag_y = self.queue_drag.as_ref().map(|d| d.y);
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                if let Some(y) = drag_y {
+                    let top = bounds.origin.y;
+                    let bottom = top + bounds.size.height;
+                    let edge = px(40.);
+                    let speed = if y < top + edge {
+                        ((top + edge - y) * 0.22).min(px(12.))
+                    } else if y > bottom - edge {
+                        -((y + edge - bottom) * 0.22).min(px(12.))
+                    } else {
+                        px(0.)
+                    };
+                    if speed != px(0.) {
+                        let owner = owner.clone();
+                        window.on_next_frame(move |_, cx| {
+                            let _ = owner.update(cx, |s, cx| {
+                                if s.queue_drag.is_none() {
+                                    return;
+                                }
+                                let scroll = s.scroll.0.borrow().base_handle.clone();
+                                let offset = scroll.offset();
+                                let next = (offset.y + speed).clamp(-scroll.max_offset().y, px(0.));
+                                if next != offset.y {
+                                    scroll.set_offset(point(offset.x, next));
+                                    if let Some(d) = s.queue_drag.as_mut() {
+                                        d.to = queue_row_at(y, bounds, next, d.count);
+                                    }
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    }
+                }
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, w, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let _ = owner.update(cx, |s, cx| {
+                        let y = event.position.y;
+                        let offset = s.scroll.0.borrow().base_handle.offset().y;
+                        match event.phase {
+                            TouchPhase::Started => {
+                                if !bounds.contains(&event.start_position)
+                                    || event.start_position.x < bounds.right() - px(52.)
+                                    || s.rows.is_empty()
+                                    || s.pending.is_some()
+                                {
+                                    return;
+                                }
+                                let r = queue_row_at(y, bounds, offset, s.rows.len());
+                                if y >= bounds.origin.y + offset + px(70. * s.rows.len() as f32) {
+                                    return;
+                                }
+                                s.queue_drag = Some(crate::workspace::PhoneQueueDrag {
+                                    from: r,
+                                    to: r,
+                                    id: s.lib.queue.ids[r].clone(),
+                                    count: s.rows.len(),
+                                    y,
+                                });
+                                w.prevent_default();
+                            }
+                            TouchPhase::Moved => {
+                                let Some(d) = s.queue_drag.as_mut() else {
+                                    return;
+                                };
+                                d.y = y;
+                                d.to = queue_row_at(y, bounds, offset, d.count);
+                            }
+                            TouchPhase::Ended => {
+                                let Some(d) = s.queue_drag.take() else { return };
+                                s.move_queue_entry(
+                                    d.from,
+                                    queue_row_at(y, bounds, offset, d.count),
+                                    &d.id,
+                                    d.count,
+                                    cx,
+                                );
+                            }
+                            TouchPhase::Cancelled => {
+                                s.queue_drag = None;
+                            }
+                        }
+                        cx.notify();
+                    });
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+    fn rating_controls(&self, track: &crate::library::Track, cx: &mut Context<Self>) -> Div {
+        let current = self.ratings.get(&track.id).copied().unwrap_or(0);
+        let mut label = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(caption("YOUR RATING"));
+        let mut keys = div().flex().gap(px(6.));
+        for value in 1_u8..=5 {
+            let request = serde_json::json!({"id":track.id,"title":track.title,"artist":track.artist,"album":track.album,"value":value});
+            keys = keys.child(
+                touch_key(
+                    ("track-rating", value as usize),
+                    value.to_string(),
+                    current == value,
+                )
+                .on_click(
+                    cx.listener(move |_, _, _, _| crate::audio::send("rateTrack", request.clone())),
+                ),
+            );
+        }
+        if current > 0 {
+            let clear = serde_json::json!({"id":track.id,"title":track.title,"artist":track.artist,"album":track.album,"value":0});
+            label = label.child(
+                div()
+                    .id("clear-rating")
+                    .px(px(10.))
+                    .min_h(px(44.))
+                    .flex()
+                    .items_center()
+                    .child(caption("Clear"))
+                    .on_click(cx.listener(move |_, _, _, _| {
+                        crate::audio::send("rateTrack", clear.clone())
+                    })),
+            );
+        }
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(label)
+            .child(keys)
+    }
+
     fn phone_player(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let t = self.display_track();
         if t.is_none() {
@@ -614,6 +925,9 @@ impl Workspace {
                             .child(t.map_or_else(String::new, |t| t.album.clone())),
                     ),
             );
+        if let Some(track) = t {
+            stack = stack.child(self.rating_controls(track, cx));
+        }
         if self.show_eq {
             stack = pane("phone-equalizer")
                 .child(heading("Equalizer"))
@@ -738,6 +1052,11 @@ impl Workspace {
             )
     }
     pub(super) fn phone(&self, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
+        if self.page != Page::Search || self.now_view {
+            unsafe {
+                pw_library_search_field(0., 0., 0., 0., false, std::ptr::null());
+            }
+        }
         let safe = w.insets().effective();
         let mut shell = div()
             .size_full()
@@ -792,6 +1111,7 @@ impl Workspace {
             .bg(color(SIDE));
         for (i, (name, page)) in [
             ("Library", Some(Page::Work)),
+            ("Search", Some(Page::Search)),
             ("Queue", Some(Page::Queue)),
             ("Player", None),
         ]
@@ -818,4 +1138,11 @@ impl Workspace {
         }
         shell.child(dock)
     }
+}
+
+fn queue_row_at(y: Pixels, bounds: Bounds<Pixels>, offset: Pixels, count: usize) -> usize {
+    ((f32::from(y - bounds.origin.y - offset) / 70.)
+        .floor()
+        .max(0.) as usize)
+        .min(count.saturating_sub(1))
 }

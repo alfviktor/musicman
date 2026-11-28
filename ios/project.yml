@@ -9,6 +9,7 @@ targets:
     sources:
       - main.m
       - MobileAudio.swift
+      - ListeningHistory.swift
       - ../native
       - Assets.xcassets
       - ../LICENSE-APACHE

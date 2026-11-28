@@ -106,8 +106,12 @@ private actor Artwork {
     var matchedDevice: String?
     let matcher = RateMatcher()
     var songs: [String: Song] = [:]
+    var position: Double { filtered?.position ?? local?.currentTime ?? (kitActive ? player.playbackTime : 0) }
+    var streamDuration: Double = 0
+    var duration: Double { filtered?.duration ?? local?.duration ?? (kitActive ? streamDuration : 0) }
     func info(_ kind: String = "state") {
         #if os(iOS)
+        ListeningHistory.shared.sample(position: position, playing: playing, duration: duration)
         MobileRemote.shared.update(playing: playing, position: filtered?.position ?? local?.currentTime ?? 0,
                                    duration: filtered?.duration ?? local?.duration ?? 0)
         #endif
@@ -116,11 +120,12 @@ private actor Artwork {
         emit(sink,kind,["id":id,"playing":playing,"source":source,"active":variant ?? (kitActive ? "Unreported by MusicKit" : ""),
                         "output":device?.summary ?? "Output unavailable","matching":matchedDevice != nil,"canMatch":device?.canMatch ?? false,
                         "eqRoute":kitActive ? "MusicKit bypass" : filtered != nil ? "Active on local file" : "Bypassed",
-                        "position":filtered?.position ?? local?.currentTime ?? (kitActive ? player.playbackTime : 0),
-                        "duration":filtered?.duration ?? local?.duration ?? 0])
+                        "position":position,
+                        "duration":duration])
     }
-    func stop() {
+    func stop(historyReason: String = "closed") {
         #if os(iOS)
+        ListeningHistory.shared.finish(historyReason, position: position)
         MobileRemote.shared.release()
         #endif
         timer?.invalidate(); timer = nil
@@ -129,11 +134,11 @@ private actor Artwork {
         if kitActive { player.stop(); kitActive = false }
         playing = false
     }
-    func play(_ track: Track, prepareOnly: Bool, startAt: Double) async throws {
+    func play(_ track: Track, prepareOnly: Bool, startAt: Double, mode: String = "Work", transition: String = "replaced") async throws {
         guard !transitioning else { throw PlayerError("Playback is already loading.") }
         transitioning = true; defer { transitioning = false }
         generation += 1
-        stop(); id = track.id; source = ""; sourceRate = nil
+        stop(historyReason: transition); streamDuration = track.seconds; id = track.id; source = ""; sourceRate = nil
         #if os(iOS)
         let routeEpoch = MobileSession.shared.epoch
         let fileURL = MobileLibrary.fileURL(for: track)
@@ -179,6 +184,7 @@ private actor Artwork {
             if let url = track.package, let q = AudioQuality.download(url) { source = "Download · " + q.label; sourceRate = q.hz }
             else { source = "Apple Music stream" }
             #endif
+            streamDuration = song.duration ?? track.seconds
             player.queue = [song]; kitActive = true
             #if os(macOS)
             if prepareOnly && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 {
@@ -202,6 +208,7 @@ private actor Artwork {
         if prepareOnly { info("prepared"); stop(); return }
         playing = true
         #if os(iOS)
+        ListeningHistory.shared.start(track, mode: mode, position: position, duration: duration)
         if !kitActive { MobileRemote.shared.claim(track) }
         #endif
         info("started")
@@ -286,13 +293,18 @@ private actor Artwork {
         guard let device = OutputDevice.current(), device.uid == uid else { matchedDevice = nil; throw PlayerError("The selected headphone output changed. Playback was stopped.") }
         if let hz = sourceRate, abs(device.rate-hz)>1 {try await matcher.apply(device,hz:hz)}
     }
-    func finish() {timer?.invalidate(); timer = nil; playing = false; info("ended")}
+    func finish() {
+        #if os(iOS)
+        ListeningHistory.shared.finish(kitActive ? "kitStopped" : "completed", position: position)
+        #endif
+        timer?.invalidate(); timer = nil; playing = false; info("ended")
+    }
     nonisolated func audioPlayerDidFinishPlaying(_ player:AVAudioPlayer,successfully flag:Bool) {
         Task { @MainActor in guard player === self.local else {return}; if flag {self.finish()} else {self.decodeFailed(player)} }
     }
     private func decodeFailed(_ player: AVAudioPlayer) {
         guard player === local else { return }
-        stop()
+        stop(historyReason: "unavailable")
         emit(sink, "unavailable", ["id":id])
     }
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
@@ -321,13 +333,14 @@ private actor Artwork {
     private func perform(_ method: String, _ bytes: Data) async throws {
         switch method {
         case "play","prepare":
-            struct Start: Decodable {let startAt: Double?}
+            struct Start: Decodable { let startAt: Double?; let mode: String?; let transition: String? }
             do {
                 let decoder = JSONDecoder()
                 let track = try decoder.decode(Track.self,from:bytes)
-                let offset = try decoder.decode(Start.self,from:bytes).startAt ?? 0
-                try await play(track,prepareOnly:method=="prepare",startAt:max(0,offset))
-            } catch {stop(); info(); throw error}
+                let start = try decoder.decode(Start.self,from:bytes)
+                try await play(track,prepareOnly:method=="prepare",startAt:max(0,start.startAt ?? 0),
+                               mode: start.mode == "Workout" ? "Workout" : "Work", transition: start.transition == "skipped" ? "skipped" : "replaced")
+            } catch {stop(historyReason: "error"); info(); throw error}
         case "toggle":
             guard !transitioning else { return }
             #if os(iOS)
@@ -356,9 +369,15 @@ private actor Artwork {
         case "seek":
             guard !transitioning else { return }
             let t = try JSONDecoder().decode(Double.self,from:bytes)
+            #if os(iOS)
+            ListeningHistory.shared.sample(position: position, playing: playing, duration: duration)
+            #endif
             if let filtered { filtered.seek(t); if playing {try filtered.resume()} }
             else if let local { local.currentTime = max(0,min(t,local.duration)) }
             else if kitActive { player.playbackTime = max(0,t) }
+            #if os(iOS)
+            ListeningHistory.shared.seek(to: position)
+            #endif
             info()
         case "eq":
             try setEQ(JSONDecoder().decode(EqualizerGains.self, from: bytes))
@@ -367,6 +386,23 @@ private actor Artwork {
             matchedDevice=dev.uid
         } else {matchedDevice=nil; matcher.restore(wait:false)}; info()
         #if os(iOS)
+        case "ratings":
+            let callback = sink
+            ListeningHistory.shared.store.ratings { result in
+                switch result {
+                case .success(let values): emit(callback,"ratings",["values":values])
+                case .failure(let error): emit(callback,"error",["action":"ratings","message":error.localizedDescription])
+                }
+            }
+        case "rateTrack":
+            let r = try JSONDecoder().decode(ListeningStore.Rating.self,from:bytes)
+            let callback = sink
+            ListeningHistory.shared.store.rate(r) { result in
+                switch result {
+                case .success: emit(callback,"rating",["id":r.id,"value":r.value])
+                case .failure(let error): emit(callback,"error",["action":"rating","message":error.localizedDescription])
+                }
+            }
         case "authorize":
             guard await MusicAuthorization.request() == .authorized else { throw PlayerError("Allow Media & Apple Music access in Settings, or import an audio file.") }
             fallthrough

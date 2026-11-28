@@ -12,6 +12,69 @@ import UniformTypeIdentifiers
     return MPMediaLibrary.default().lastModifiedDate > indexed
 }
 
+/// UIKit owns keyboard composition and selection. GPUI places the field and renders the matches.
+@MainActor private final class LibrarySearchField: NSObject, UITextFieldDelegate {
+    static let shared = LibrarySearchField()
+    private var field: UITextField?
+
+    func hide() {
+        guard let field else { return }
+        self.field = nil
+        field.resignFirstResponder()
+        field.removeFromSuperview()
+    }
+
+    func place(_ frame: CGRect, workout: Bool, initial: UnsafePointer<CChar>) {
+        if let field {
+            if field.frame != frame { field.frame = frame }
+            return
+        }
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive })?.keyWindow else { return }
+        let input = UITextField(frame: frame)
+        input.text = String(cString: initial)
+        input.font = .monospacedSystemFont(ofSize: 17, weight: .regular)
+        input.overrideUserInterfaceStyle = workout ? .light : .dark
+        input.textColor = workout ? UIColor(red:0.094,green:0.329,blue:0.275,alpha:1)
+                                  : UIColor(red:0.569,green:0.843,blue:0.953,alpha:1)
+        input.tintColor = input.textColor
+        input.placeholder = "Song, artist or album…"
+        input.accessibilityIdentifier = "library-search-field"
+        input.accessibilityLabel = "Search your music library"
+        input.clearButtonMode = .whileEditing
+        input.autocorrectionType = .no
+        input.spellCheckingType = .no
+        input.autocapitalizationType = .none
+        input.smartQuotesType = .no
+        input.smartDashesType = .no
+        input.returnKeyType = .search
+        input.delegate = self
+        input.addTarget(self, action: #selector(queryChanged(_:)), for: .editingChanged)
+        window.addSubview(input)
+        field = input
+        input.becomeFirstResponder()
+    }
+    @objc private func queryChanged(_ sender: UITextField) {
+        emit(Engine.shared.sink, "searchText", ["query": sender.text ?? ""])
+    }
+    func textFieldShouldReturn(_ field: UITextField) -> Bool {
+        field.resignFirstResponder()
+        return false
+    }
+}
+
+@_cdecl("pw_library_search_field") public func pwLibrarySearchField(_ x: Float, _ y: Float, _ width: Float, _ height: Float,
+                                                                     _ workout: Bool, _ text: UnsafePointer<CChar>?) {
+    MainActor.assumeIsolated {
+        if let text {
+            LibrarySearchField.shared.place(CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(width), height: CGFloat(height)),
+                                             workout: workout, initial: text)
+        } else {
+            LibrarySearchField.shared.hide()
+        }
+    }
+}
+
 extension Library {
     static func read() throws -> Self {
         guard MusicAuthorization.currentStatus == .authorized else {
@@ -248,6 +311,7 @@ struct MusicKitStartup {
     private func pause() {
         epoch += 1
         let engine = Engine.shared
+        ListeningHistory.shared.interrupted()
         engine.local?.pause()
         engine.filtered?.pause()
         if engine.kitActive { engine.player.pause() }
@@ -256,7 +320,7 @@ struct MusicKitStartup {
         engine.matcher.restore(wait: false)
         engine.info()
     }
-    @objc private func checkpoint() { Engine.shared.info(); emit(Engine.shared.sink, "checkpoint") }
+    @objc private func checkpoint() { Engine.shared.info(); ListeningHistory.shared.checkpoint(); emit(Engine.shared.sink, "checkpoint") }
 }
 
 // MusicKit owns its system controls. Imported files use the same Rust queue as the touch UI.

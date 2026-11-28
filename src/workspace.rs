@@ -37,6 +37,14 @@ pub enum Choice {
     Collection(Page),
     Track(usize, bool),
 }
+#[cfg(target_os = "ios")]
+pub struct PhoneQueueDrag {
+    pub from: usize,
+    pub to: usize,
+    pub id: String,
+    pub count: usize,
+    pub y: Pixels,
+}
 pub struct Workspace {
     pub lib: Library,
     pub page: Page,
@@ -45,12 +53,17 @@ pub struct Workspace {
     pub anchor: usize,
     pub search: Entity<input::TextInput>,
     pub query: String,
+    search_query: String,
+    #[cfg(target_os = "ios")]
+    pub queue_drag: Option<PhoneQueueDrag>,
     pub focus: FocusHandle,
     pub scroll: UniformListScrollHandle,
     pub pending: Option<(Queue, usize)>,
     unavailable: HashSet<String>,
     pub current: Option<usize>,
     pub playing: bool,
+    #[cfg(target_os = "ios")]
+    pub ratings: std::collections::HashMap<String, u8>,
     pub ended: bool,
     pub position: f64,
     pub duration: f64,
@@ -84,6 +97,9 @@ impl Workspace {
         cx.observe(&search, |this, e, cx| {
             let text = e.read(cx).content.to_string();
             if text != this.query {
+                if this.page == Page::Search {
+                    this.search_query.clone_from(&text);
+                }
                 this.query = text;
                 this.choices.clear();
                 this.rebuild();
@@ -115,12 +131,17 @@ impl Workspace {
             anchor: 0,
             search,
             query: String::new(),
+            search_query: String::new(),
+            #[cfg(target_os = "ios")]
+            queue_drag: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             pending: None,
             unavailable: HashSet::new(),
             current: None,
             playing: false,
+            #[cfg(target_os = "ios")]
+            ratings: Default::default(),
             ended: false,
             position: 0.,
             duration: 0.,
@@ -155,6 +176,8 @@ impl Workspace {
             s.load(cx);
         }
         audio::send("info", Value::Null);
+        #[cfg(target_os = "ios")]
+        audio::send("ratings", Value::Null);
         s
     }
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -194,6 +217,28 @@ impl Workspace {
     fn event(&mut self, v: Value, cx: &mut Context<Self>) {
         let string = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
         match v["kind"].as_str().unwrap_or("") {
+            #[cfg(target_os = "ios")]
+            "searchText" if self.page == Page::Search && !self.now_view => {
+                self.query = string("query");
+                self.search_query.clone_from(&self.query);
+                self.message.clear();
+                self.rebuild();
+            }
+            #[cfg(target_os = "ios")]
+            "ratings" => {
+                if let Ok(values) = serde_json::from_value(v["values"].clone()) {
+                    self.ratings = values;
+                }
+            }
+            #[cfg(target_os = "ios")]
+            "rating" => {
+                let id = string("id");
+                if let Some(value @ 1..=5) = v["value"].as_u64() {
+                    self.ratings.insert(id, value as u8);
+                } else {
+                    self.ratings.remove(&id);
+                }
+            }
             #[cfg(target_os = "ios")]
             "phoneQuery" => {
                 let run = v["run"].as_bool().unwrap_or(false);
@@ -377,11 +422,19 @@ impl Workspace {
             self.back.push(self.page.clone());
             self.page = page
         }
+        #[cfg(target_os = "ios")]
+        {
+            self.queue_drag = None;
+        }
+        self.query = if self.page == Page::Search {
+            self.search_query.clone()
+        } else {
+            String::new()
+        };
         self.search.update(cx, |i, cx| {
-            i.reset();
+            i.set_query(&self.query, self.page == Page::Search);
             cx.notify()
         });
-        self.query.clear();
         self.message.clear();
         self.choices.clear();
         self.deck = 0;
@@ -490,9 +543,9 @@ impl Workspace {
         }
     }
     fn start(&mut self, q: Queue, i: usize) {
-        self.start_at(q, i, 0.);
+        self.start_at(q, i, 0., false);
     }
-    fn start_at(&mut self, q: Queue, requested: usize, offset: f64) {
+    fn start_at(&mut self, q: Queue, requested: usize, offset: f64, skipped: bool) {
         if self.pending.is_some() {
             return;
         }
@@ -513,6 +566,10 @@ impl Workspace {
         let idx = self.lib.ids[&q.ids[i]];
         self.message.clear();
         let mut request = json!(self.lib.data.tracks[idx]);
+        request["mode"] = json!(self.lib.mode.name());
+        if skipped {
+            request["transition"] = json!("skipped");
+        }
         if i == requested && offset > 0. {
             request["startAt"] = json!(offset);
         }
@@ -542,13 +599,32 @@ impl Workspace {
     fn advance(&mut self, manual: bool) {
         let mut q = self.lib.queue.clone();
         if let Some(i) = q.next(manual) {
-            self.start(q, i)
+            self.start_at(q, i, 0., manual)
         }
     }
-    fn add(&mut self, tracks: Vec<usize>, next: bool) {
-        if self.pending.is_some() {
+    pub fn move_queue_entry(
+        &mut self,
+        from: usize,
+        to: usize,
+        id: &str,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Queue
+            || self.pending.is_some()
+            || self.lib.queue.ids.len() != count
+            || self.lib.queue.ids.get(from).map(String::as_str) != Some(id)
+        {
             return;
         }
+        if self.lib.queue.move_entry(from, to) {
+            self.rows = self.lib.rows(&Page::Queue, "");
+            self.select(to, false, false);
+            self.persist_queue();
+            cx.notify();
+        }
+    }
+    pub fn add(&mut self, tracks: Vec<usize>, next: bool) {
         let ids: Vec<_> = tracks
             .iter()
             .map(|&i| &self.lib.data.tracks[i].id)
@@ -559,12 +635,23 @@ impl Workspace {
             return;
         }
         let n = ids.len();
-        self.lib.queue.insert(ids, next);
-        self.persist_queue();
-        self.message = format!(
-            "{} · {n} selected",
-            if next { "Play next" } else { "Added to queue" }
-        );
+        self.message = if n == 1 {
+            format!(
+                "{} · {}",
+                if next { "Up next" } else { "Queued" },
+                self.lib.data.tracks[tracks[0]].title
+            )
+        } else {
+            format!("{} · {n} tracks", if next { "Up next" } else { "Queued" })
+        };
+        if let Some((q, current)) = self.pending.as_mut() {
+            // The in-flight queue becomes authoritative when the native player confirms start.
+            let at = if next { *current + 1 } else { q.ids.len() };
+            q.ids.splice(at..at, ids);
+        } else {
+            self.lib.queue.insert(ids, next);
+            self.persist_queue();
+        }
         if self.page == Page::Queue {
             self.rebuild()
         }
@@ -625,6 +712,7 @@ impl Workspace {
                         self.lib.queue.clone(),
                         self.lib.queue.position.unwrap_or(0),
                         offset,
+                        false,
                     )
                 } else if !seq.is_empty() {
                     self.action(Play, cx)

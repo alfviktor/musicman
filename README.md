@@ -8,6 +8,8 @@ The interface is written in Rust with GPUI, the framework behind Zed. A Swift ad
 
 ## iPhone
 
+Search (⌘F on Mac) matches titles, artists and albums as you type. Each result has **Next** and **+ Queue** controls. Drag a recording by its ≡ handle in **Queue** to change the order.
+
 The iPhone development build shares the Rust player with the Mac app. It has a vertical album feed, touch controls and a dedicated player. See [iPhone setup and device testing](ios/README.md).
 
 **Work** opens the dark listening room. **Workout** opens a light player with training rotation, drum-and-bass picks and frequently played recordings. Changing modes keeps the current queue and playback position.
@@ -53,7 +55,7 @@ Rate matching is opt-in per launch and applies on the next track with a known ra
 
 Musicman reads the local Music library and its Replay playlists. It caches artwork and its searchable index in the user's Library/Caches directory. Curated shelves, hidden items and queue state live in Application Support. Existing installations retain the original Pocketwheel storage paths and bundle identifier for continuity. Personal library records and artwork stay outside the source tree.
 
-Personal Workout shelves can combine albums and individual recordings. In `workout-curation.json`, each entry in `shelves` has a `name`, an `albums` list of album artist and title pairs, and a `tracks` list of local recording IDs. Set `omitPlaylists` to browse these shelves and use commands such as `metrik on shuffle loop`. Set `excludeRap` to filter rap genres and list any additional crossover recordings in `rapRecordings`. Apple Music assigns recording IDs separately on each device.
+Personal Workout shelves can combine albums and individual recordings. In `workout-curation.json`, each entry in `shelves` has a `name`, an `albums` list of album artist and title pairs, and a `tracks` list of local recording IDs. Set `primaryShelf` to the name of the shelf that the Workout track list and home shuffle should use. The focused home feed shows the configured shelves. Set `omitPlaylists` to browse these shelves and use commands such as `metrik on shuffle loop`. Set `excludeRap` to filter rap genres and list any additional crossover recordings in `rapRecordings`. Apple Music assigns recording IDs separately on each device.
 
 ## Development
 
