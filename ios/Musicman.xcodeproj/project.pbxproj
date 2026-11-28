@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		27E6388CE2A25D35ADA262FD /* FileEqualizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35D16C3B1F37B045A61C2EA1 /* FileEqualizer.swift */; };
 		346E3D967757019D84A3CD90 /* AppleAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54E523F53D4E7B60831B4DDE /* AppleAudio.swift */; };
+		4B6C5EF4AAFDDB3047A2DEFC /* AudioSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD63F1858259A0422FC416C6 /* AudioSessionTests.swift */; };
 		5F5B77921838B7AAD51AEE30 /* MobileAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11C412070C6443EFFC15E637 /* MobileAudio.swift */; };
 		C145F099A2A556CCB4C05A36 /* SongResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C9548DF91B98A66C1F9199F /* SongResolver.swift */; };
 		D30552D672E86AACBE6E5946 /* Quality.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01BF8F9A0476A12EB52DCAB1 /* Quality.swift */; };
@@ -17,6 +18,16 @@
 		EE9DB607D3739EF13AB5C639 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 37CA3E026084EB26AAE81DC5 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		3DD3DC2A2690CA21817500E5 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 790B22D0AB49C7B3C3125737 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C04C07369783A51E82EDB3CE;
+			remoteInfo = Musicman;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		01BF8F9A0476A12EB52DCAB1 /* Quality.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Quality.swift; sourceTree = "<group>"; };
 		11C412070C6443EFFC15E637 /* MobileAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileAudio.swift; sourceTree = "<group>"; };
@@ -24,8 +35,10 @@
 		37CA3E026084EB26AAE81DC5 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		47903CBCE4CDAF4F914EF04F /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
 		54E523F53D4E7B60831B4DDE /* AppleAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleAudio.swift; sourceTree = "<group>"; };
+		6A2AD88842F48DD559B2A9E8 /* MusicmanTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MusicmanTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		7C9548DF91B98A66C1F9199F /* SongResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongResolver.swift; sourceTree = "<group>"; };
 		80DDA75524389DB70A24AFBC /* NOTICE */ = {isa = PBXFileReference; path = NOTICE; sourceTree = "<group>"; };
+		AD63F1858259A0422FC416C6 /* AudioSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSessionTests.swift; sourceTree = "<group>"; };
 		C2BA46C20C87C38D4FB51283 /* LICENSE-APACHE */ = {isa = PBXFileReference; path = "LICENSE-APACHE"; sourceTree = "<group>"; };
 		DD1754691C4E0DF9547127D9 /* Build.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Build.xcconfig; sourceTree = "<group>"; };
 		DEABF4A59863C387489ED5FF /* Musicman.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Musicman.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -37,6 +50,7 @@
 			isa = PBXGroup;
 			children = (
 				DEABF4A59863C387489ED5FF /* Musicman.app */,
+				6A2AD88842F48DD559B2A9E8 /* MusicmanTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -50,6 +64,7 @@
 				E42A3408CB1AD8B4CD409792 /* ios */,
 				864AC7A665C0FE42AF9A8316 /* native */,
 				D28A29F1297E2407573AB6D5 /* pocketwheel */,
+				A2093E7067F80F5A483C4CBB /* Tests */,
 				085219C31817E52A5355FF23 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -65,6 +80,14 @@
 			);
 			name = native;
 			path = ../native;
+			sourceTree = "<group>";
+		};
+		A2093E7067F80F5A483C4CBB /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				AD63F1858259A0422FC416C6 /* AudioSessionTests.swift */,
+			);
+			path = Tests;
 			sourceTree = "<group>";
 		};
 		D28A29F1297E2407573AB6D5 /* pocketwheel */ = {
@@ -109,6 +132,24 @@
 			productReference = DEABF4A59863C387489ED5FF /* Musicman.app */;
 			productType = "com.apple.product-type.application";
 		};
+		C633D13E31B8F18643EBE23F /* MusicmanTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6B9A5422A969FD8584917A76 /* Build configuration list for PBXNativeTarget "MusicmanTests" */;
+			buildPhases = (
+				3110022CBCC1B7C6D206A71A /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA6034245D8BDBB936A5395B /* PBXTargetDependency */,
+			);
+			name = MusicmanTests;
+			packageProductDependencies = (
+			);
+			productName = MusicmanTests;
+			productReference = 6A2AD88842F48DD559B2A9E8 /* MusicmanTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -135,6 +176,7 @@
 			projectRoot = "";
 			targets = (
 				C04C07369783A51E82EDB3CE /* Musicman */,
+				C633D13E31B8F18643EBE23F /* MusicmanTests */,
 			);
 		};
 /* End PBXProject section */
@@ -193,6 +235,14 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		3110022CBCC1B7C6D206A71A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4B6C5EF4AAFDDB3047A2DEFC /* AudioSessionTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		E242BE2CBA2941B4999953A0 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -209,7 +259,53 @@
 		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXTargetDependency section */
+		AA6034245D8BDBB936A5395B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C04C07369783A51E82EDB3CE /* Musicman */;
+			targetProxy = 3DD3DC2A2690CA21817500E5 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
+		28F0D4B35F4A5E5B36C4D490 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = DD1754691C4E0DF9547127D9 /* Build.xcconfig */;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.musicman.player.tests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Musicman.app/Musicman";
+			};
+			name = Debug;
+		};
+		2A4AABA08FAB426A6CBCEB69 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = DD1754691C4E0DF9547127D9 /* Build.xcconfig */;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.musicman.player.tests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Musicman.app/Musicman";
+			};
+			name = Release;
+		};
 		2E38402774083A53BD8A649F /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -378,6 +474,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		6B9A5422A969FD8584917A76 /* Build configuration list for PBXNativeTarget "MusicmanTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				28F0D4B35F4A5E5B36C4D490 /* Debug */,
+				2A4AABA08FAB426A6CBCEB69 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		C31319E36401FD9CB992B39E /* Build configuration list for PBXProject "Musicman" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

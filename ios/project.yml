@@ -44,8 +44,26 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         LIBRARY_SEARCH_PATHS: "$(inherited) $(BUILT_PRODUCTS_DIR)"
         OTHER_LDFLAGS: "$(inherited) -lmusicman_ios -liconv -framework SafariServices -framework UIKit -framework CoreText -framework CoreGraphics -framework Security -framework QuartzCore -framework CoreVideo -framework Metal -framework CoreFoundation"
+  MusicmanTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+    dependencies:
+      - target: Musicman
+    configFiles:
+      Debug: Build.xcconfig
+      Release: Build.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.musicman.player.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
 schemes:
   Musicman:
     build:
       targets:
         Musicman: all
+    test:
+      targets:
+        - MusicmanTests

@@ -136,7 +136,6 @@ private actor Artwork {
         stop(); id = track.id; source = ""; sourceRate = nil
         #if os(iOS)
         let routeEpoch = MobileSession.shared.epoch
-        if !prepareOnly { try MobileSession.shared.activate() }
         let fileURL = MobileLibrary.fileURL(for: track)
         #else
         let fileURL = track.file
@@ -145,13 +144,21 @@ private actor Artwork {
             do { _ = try file.resourceValues(forKeys: [.isRegularFileKey]) }
             catch { if UnavailableTrack.matches(error) { throw UnavailableTrack("Audio file is missing.") }; throw error }
             let q = AudioQuality.file(file); source = q.label; sourceRate = q.hz
-            if !prepareOnly { try await match() }
+            if !prepareOnly {
+                #if os(iOS)
+                try MobileSession.shared.activateForFile()
+                #endif
+                try await match()
+            }
             #if os(iOS)
             guard prepareOnly || routeEpoch == MobileSession.shared.epoch else { throw PlayerError("Output changed. Press Play to resume.") }
             #endif
             try openFile(file, gains: gains, position: startAt, audible: !prepareOnly)
 
         } else {
+            #if os(iOS)
+            MobileSession.shared.releaseFileSession()
+            #endif
             let authorization = prepareOnly ? MusicAuthorization.currentStatus : await MusicAuthorization.request()
             guard authorization == .authorized else {
                 #if os(iOS)
@@ -185,9 +192,10 @@ private actor Artwork {
                 #if os(iOS)
                 guard routeEpoch == MobileSession.shared.epoch else { throw PlayerError("Output changed. Press Play to resume.") }
                 #endif
-                try await player.play()
                 #if os(iOS)
-                guard routeEpoch == MobileSession.shared.epoch else { player.pause(); throw PlayerError("Output changed. Press Play to resume.") }
+                try await startMusicKit(on: routeEpoch)
+                #else
+                try await player.play()
                 #endif
             }
         }
@@ -209,6 +217,30 @@ private actor Artwork {
             }
         }
     }
+    #if os(iOS)
+    private func startMusicKit(on epoch: Int) async throws {
+        try await player.play()
+        // The play request can return before the playback state changes.
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(12))
+        var startup = MusicKitStartup()
+        while true {
+            guard epoch == MobileSession.shared.epoch else {
+                player.pause()
+                throw PlayerError("Output changed. Press Play to resume.")
+            }
+            if startup.advanced(player.state.playbackStatus, at: player.playbackTime) {
+                return
+            }
+            guard clock.now < deadline else {
+                player.pause()
+                throw PlayerError("Apple Music stayed paused. Tap Play to retry.")
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+    #endif
+
     func openFile(_ url: URL, gains: EqualizerGains, position: Double, audible: Bool) throws {
         // Build the replacement first so a decoder or graph error preserves the existing player.
         let previousLocal = local, previousEQ = filtered
@@ -266,7 +298,27 @@ private actor Artwork {
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         Task { @MainActor in self.decodeFailed(player) }
     }
+    #if os(iOS)
+    private var lastTransport: Task<Void, Error>?
+    #endif
     func command(_ method: String, _ bytes: Data) async throws {
+        #if os(iOS)
+        // A row tap during a resume must still get its own completion in Rust.
+        if ["play", "prepare", "toggle", "seek"].contains(method) {
+            let previous = lastTransport
+            let next = Task {
+                _ = await previous?.result
+                try await perform(method, bytes)
+            }
+            lastTransport = next
+            try await next.value
+            return
+        }
+        #endif
+        try await perform(method, bytes)
+    }
+
+    private func perform(_ method: String, _ bytes: Data) async throws {
         switch method {
         case "play","prepare":
             struct Start: Decodable {let startAt: Double?}
@@ -277,15 +329,29 @@ private actor Artwork {
                 try await play(track,prepareOnly:method=="prepare",startAt:max(0,offset))
             } catch {stop(); info(); throw error}
         case "toggle":
+            guard !transitioning else { return }
             #if os(iOS)
-            if !playing { try MobileSession.shared.activate() }
+            if fileURL != nil && !playing { try MobileSession.shared.activateForFile() }
             #endif
-            guard !transitioning else {return}
             if let filtered {
                 if playing { filtered.pause() } else { try filtered.resume() }
                 playing.toggle()
             } else if let local {if local.isPlaying {local.pause()} else {guard local.play() else {throw PlayerError("Could not resume file.")}}; playing = local.isPlaying}
-            else if kitActive { if playing {player.pause(); playing=false} else {try await player.play(); playing=true} }
+            else if kitActive {
+                if player.state.playbackStatus == .playing {
+                    player.pause()
+                    playing = false
+                } else {
+                    transitioning = true
+                    defer { transitioning = false }
+                    #if os(iOS)
+                    try await startMusicKit(on: MobileSession.shared.epoch)
+                    #else
+                    try await player.play()
+                    #endif
+                    playing = true
+                }
+            }
             info()
         case "seek":
             guard !transitioning else { return }

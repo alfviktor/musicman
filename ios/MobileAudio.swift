@@ -173,14 +173,40 @@ struct OutputDevice {
     }
 }
 
+// MusicKit can acknowledge Play while its clock is still paused or buffering.
+struct MusicKitStartup {
+    private var lastPlayingTime: TimeInterval?
+
+    mutating func advanced(_ status: MusicKit.MusicPlayer.PlaybackStatus, at time: TimeInterval) -> Bool {
+        guard status == .playing, time.isFinite, time >= 0 else {
+            lastPlayingTime = nil
+            return false
+        }
+        defer { lastPlayingTime = time }
+        return lastPlayingTime.map { time > $0 } ?? false
+    }
+}
+
 @MainActor final class MobileSession: NSObject {
     static let shared = MobileSession()
     private(set) var epoch = 0
-    func activate() throws {
+    private var ownsFileSession = false
+
+    func activateForFile() throws {
         let audio = AVAudioSession.sharedInstance()
-        try audio.setCategory(.playback, mode: .default)
+        if audio.category != .playback || audio.mode != .default {
+            try audio.setCategory(.playback, mode: .default)
+        }
         try audio.setActive(true)
+        ownsFileSession = true
     }
+
+    func releaseFileSession() {
+        guard ownsFileSession else { return }
+        ownsFileSession = false
+        try? AVAudioSession.sharedInstance().setActive(false)
+    }
+
     func observe() {
         // A private development build can carry album names across device-specific library IDs.
         if let seed = Bundle.main.url(forResource: "album-shelves", withExtension: "json") {
@@ -204,7 +230,13 @@ struct OutputDevice {
     }
     @objc private func interrupted(_ note: Notification) {
         guard (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue == AVAudioSession.InterruptionType.began.rawValue else { return }
-        Task { @MainActor in self.pause() }
+        // This notification belongs to our AVAudioSession. MusicKit manages the
+        // library player's interruptions, including the handoff from a local file.
+        Task { @MainActor in
+            guard self.ownsFileSession else { return }
+            self.ownsFileSession = false
+            self.pause()
+        }
     }
     private func pause() {
         epoch += 1

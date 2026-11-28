@@ -264,11 +264,20 @@ impl Workspace {
                 }
             }
             "error" => {
-                if ["play", "toggle", "prepare"].contains(&v["action"].as_str().unwrap_or("")) {
-                    self.pending = None
-                }
                 if v["action"] == "play" {
+                    if let Some((mut queue, index)) = self.pending.take() {
+                        queue.position = Some(index);
+                        if queue.resume_point().is_none() {
+                            queue.bookmark = None;
+                        }
+                        self.lib.queue = queue;
+                        self.persist_queue();
+                        if self.page == Page::Queue {
+                            self.rebuild();
+                        }
+                    }
                     self.current = None;
+                    self.ended = false;
                     self.playing = false;
                     self.source.clear();
                     self.active.clear();

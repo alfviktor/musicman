@@ -491,6 +491,11 @@ impl Workspace {
         bar
     }
     fn display_track(&self) -> Option<&crate::library::Track> {
+        if let Some((queue, position)) = &self.pending
+            && let Some(index) = queue.ids.get(*position).and_then(|id| self.lib.ids.get(id))
+        {
+            return self.lib.data.tracks.get(*index);
+        }
         let resume = self
             .lib
             .queue
