@@ -176,28 +176,25 @@ impl Workspace {
         if self.manage || !self.lib.files.is_empty() {
             links = links.child(self.nav(4, "↗", "Opened files".into(), Page::Files, cx))
         }
-        let mut groups = vec![];
-        for p in &self.lib.picks {
-            if !groups.contains(&&p.group) {
-                groups.push(&p.group)
-            }
-        }
+        let groups = self.lib.shelf_names();
         if !groups.is_empty() {
             links = links.child(div().pt(px(15.)).child(rack::faceplate("COLLECTIONS")))
         }
         for (i, g) in groups.into_iter().enumerate() {
-            links = links.child(self.nav(i + 10, "◫", g.clone(), Page::Group(g.clone()), cx))
+            links = links.child(self.nav(i + 10, "◫", g.to_owned(), Page::Group(g.to_owned()), cx))
         }
-        links = links.child(div().pt(px(15.)).child(rack::faceplate("PLAYLISTS")));
-        for (i, m) in self
-            .lib
-            .data
-            .playlists
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| self.manage || self.lib.c.playlists.contains(m.key()))
-        {
-            links = links.child(self.nav(i + 100, "≋", m.name.clone(), Page::Playlist(i), cx));
+        if !self.lib.c.omit_playlists {
+            links = links.child(div().pt(px(15.)).child(rack::faceplate("PLAYLISTS")));
+            for (i, m) in self
+                .lib
+                .data
+                .playlists
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| self.manage || self.lib.c.playlists.contains(m.key()))
+            {
+                links = links.child(self.nav(i + 100, "≋", m.name.clone(), Page::Playlist(i), cx));
+            }
         }
         col = col
             .child(links)

@@ -34,7 +34,7 @@ pub enum Action {
     NowPlaying,
 }
 pub enum Choice {
-    Playlist(usize),
+    Collection(Page),
     Track(usize, bool),
 }
 pub struct Workspace {
@@ -148,7 +148,12 @@ impl Workspace {
             ready: HashSet::new(),
         };
         audio::send("eq", json!(s.eq.gains()));
-        s.load(cx);
+        if audio::library_cache_is_stale() {
+            s.loading = true;
+            audio::send("refresh", Value::Null);
+        } else {
+            s.load(cx);
+        }
         audio::send("info", Value::Null);
         s
     }
@@ -767,8 +772,8 @@ impl Workspace {
         let (_, choice) = self.choices.remove(i);
         self.choices.clear();
         match choice {
-            Choice::Playlist(p) => {
-                self.go(Page::Playlist(p), cx);
+            Choice::Collection(page) => {
+                self.go(page, cx);
                 self.action(Action::Shuffle, cx)
             }
             Choice::Track(t, n) => {
@@ -818,19 +823,11 @@ impl Workspace {
             .or_else(|| s.strip_suffix(" on shuffle loop"))
         {
             let name = name.trim_start_matches("play ").trim();
-            let matches: Vec<_> = self
+            self.choices = self
                 .lib
-                .data
-                .playlists
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| fold(&m.name).contains(name))
-                .collect();
-            let exact = matches.iter().any(|(_, m)| fold(&m.name) == name);
-            self.choices = matches
+                .shuffle_collections(name)
                 .into_iter()
-                .filter(|(_, m)| !exact || fold(&m.name) == name)
-                .map(|(i, m)| (m.name.clone(), Choice::Playlist(i)))
+                .map(|(label, page)| (label, Choice::Collection(page)))
                 .collect();
         } else if let Some((term, next)) =
             s.strip_prefix("play next ").map(|x| (x, true)).or_else(|| {

@@ -25,7 +25,7 @@ open build/rust/Musicman.app
 
 For daily use, move the built Musicman.app into your Applications folder and open it from there. To pin that copy, Control-click its Dock icon and choose **Options → Keep in Dock**.
 
-The build uses ad hoc signing by default. For personal library access, supply a local Apple Development identity through `SIGN_IDENTITY`. Allow media-library access when macOS asks. Apple Music subscription tracks also require a signed-in subscription with access to the recording. Compatibility has been exercised on an Apple silicon Mac.
+The build uses ad hoc signing by default. For personal library access, supply a local Apple Development identity through `SIGN_IDENTITY`. To reuse the certificate in this checkout, run `git config --local musicman.signingIdentity "Apple Development: …"`. Allow media-library access when macOS asks. Apple Music subscription tracks also require a signed-in subscription with access to the recording. Compatibility has been exercised on an Apple silicon Mac.
 
 ## Playback
 
@@ -52,6 +52,8 @@ Rate matching is opt-in per launch and applies on the next track with a known ra
 ## Library data
 
 Musicman reads the local Music library and its Replay playlists. It caches artwork and its searchable index in the user's Library/Caches directory. Curated shelves, hidden items and queue state live in Application Support. Existing installations retain the original Pocketwheel storage paths and bundle identifier for continuity. Personal library records and artwork stay outside the source tree.
+
+Personal Workout shelves can combine albums and individual recordings. In `workout-curation.json`, each entry in `shelves` has a `name`, an `albums` list of album artist and title pairs, and a `tracks` list of local recording IDs. Set `omitPlaylists` to browse these shelves and use commands such as `metrik on shuffle loop`. Set `excludeRap` to filter rap genres and list any additional crossover recordings in `rapRecordings`. Apple Music assigns recording IDs separately on each device.
 
 ## Development
 

@@ -119,9 +119,33 @@ pub struct Curation {
     pub playlists: HashSet<String>,
     pub artists: HashSet<String>,
     pub soundtrack_genre: bool,
+    pub omit_playlists: bool,
+    pub exclude_rap: bool,
+    pub rap_recordings: HashSet<String>,
+    pub shelves: Vec<Shelf>,
     pub included: HashSet<String>,
     pub excluded: HashSet<String>,
     pub hidden: HashSet<String>,
+}
+#[derive(Deserialize, Serialize)]
+pub struct Shelf {
+    pub name: String,
+    #[serde(default)]
+    pub albums: Vec<(String, String)>,
+    #[serde(default)]
+    pub tracks: Vec<String>,
+}
+
+impl Curation {
+    fn filters_rap(&self, t: &Track) -> bool {
+        self.exclude_rap
+            && (self.rap_recordings.contains(&t.id)
+                || crate::workout::rap_genre(t.genre.as_deref().unwrap_or_default()))
+    }
+
+    pub fn excludes_recording(&self, t: &Track) -> bool {
+        self.excluded.contains(&t.id) || self.hidden.contains(&t.id) || self.filters_rap(t)
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Pick {
@@ -343,13 +367,34 @@ impl Library {
             }
             c
         });
-        let rotation = crate::workout::Rotation::build(&s.data, &s.ids);
+        let saved_workout = optional::<Curation>("workout-curation.json")?;
+        let use_default_pins = saved_workout.is_none();
+        s.other_curation = saved_workout.unwrap_or_default();
+        let rotation = crate::workout::Rotation::build(&s.data, &s.ids, &s.other_curation);
         s.workout_rows = rotation.rows;
-        s.other_picks = rotation.picks;
-        s.other_curation = optional("workout-curation.json")?.unwrap_or_else(|| Curation {
-            playlists: rotation.playlists,
-            ..Default::default()
-        });
+        let mut releases = HashSet::new();
+        for shelf in &s.other_curation.shelves {
+            for (artist, album) in &shelf.albums {
+                if s.albums.contains_key(&(artist.clone(), album.clone()))
+                    && releases.insert((artist.clone(), album.clone()))
+                {
+                    s.other_picks.push(Pick {
+                        group: shelf.name.clone(),
+                        artist: artist.clone(),
+                        album: album.clone(),
+                    });
+                }
+            }
+        }
+        s.other_picks.extend(
+            rotation
+                .picks
+                .into_iter()
+                .filter(|p| !releases.contains(&(p.artist.clone(), p.album.clone()))),
+        );
+        if use_default_pins {
+            s.other_curation.playlists = rotation.playlists;
+        }
         if optional::<Mode>("mode.json")? == Some(Mode::Workout) {
             s.switch_mode(Mode::Workout);
         }
@@ -418,6 +463,20 @@ impl Library {
         self.work.clear();
         if self.mode == Mode::Workout {
             self.work.extend(&self.workout_rows);
+            for shelf in &self.c.shelves {
+                self.work.extend(
+                    shelf
+                        .tracks
+                        .iter()
+                        .filter_map(|id| self.ids.get(id))
+                        .copied(),
+                );
+                for release in &shelf.albums {
+                    if let Some(rows) = self.albums.get(release) {
+                        self.work.extend(rows);
+                    }
+                }
+            }
         } else {
             for p in &self.picks {
                 if let Some(rows) = self.albums.get(&(p.artist.clone(), p.album.clone())) {
@@ -426,7 +485,7 @@ impl Library {
             }
         }
         for m in &self.data.playlists {
-            if self.c.playlists.contains(m.key()) {
+            if !self.c.omit_playlists && self.c.playlists.contains(m.key()) {
                 self.work
                     .extend(m.ids.iter().filter_map(|id| self.ids.get(id)))
             }
@@ -441,7 +500,7 @@ impl Library {
             {
                 self.work.insert(i);
             }
-            if self.c.hidden.contains(&t.id) || self.c.excluded.contains(&t.id) {
+            if self.c.excludes_recording(t) {
                 self.work.remove(&i);
             }
         }
@@ -451,6 +510,7 @@ impl Library {
             Page::All | Page::Hidden | Page::Work | Page::WorkTracks => {
                 (0..self.data.tracks.len()).collect()
             }
+            Page::Playlist(_) if self.c.omit_playlists => Vec::new(),
             Page::Playlist(i) => self
                 .data
                 .playlists
@@ -471,14 +531,28 @@ impl Library {
                 .get(&(a.clone(), b.clone()))
                 .cloned()
                 .unwrap_or_default(),
-            Page::Group(g) => self
-                .picks
-                .iter()
-                .filter(|p| &p.group == g)
-                .filter_map(|p| self.albums.get(&(p.artist.clone(), p.album.clone())))
-                .flatten()
-                .copied()
-                .collect(),
+            Page::Group(g) => {
+                let mut tracks: Vec<_> = self
+                    .picks
+                    .iter()
+                    .filter(|p| &p.group == g)
+                    .filter_map(|p| self.albums.get(&(p.artist.clone(), p.album.clone())))
+                    .flatten()
+                    .copied()
+                    .collect();
+                if let Some(shelf) = self.c.shelves.iter().find(|s| &s.name == g) {
+                    tracks.extend(
+                        shelf
+                            .tracks
+                            .iter()
+                            .filter_map(|id| self.ids.get(id))
+                            .copied(),
+                    );
+                    let mut seen = HashSet::new();
+                    tracks.retain(|i| seen.insert(*i));
+                }
+                tracks
+            }
         };
         if self.mode == Mode::Workout && matches!(p, Page::Work | Page::WorkTracks) {
             let ranked: HashSet<_> = self.workout_rows.iter().copied().collect();
@@ -495,8 +569,11 @@ impl Library {
                 true
             } else if matches!(p, Page::Work | Page::WorkTracks | Page::Group(_)) {
                 self.work.contains(&i)
+            } else if self.mode == Mode::Workout && matches!(p, Page::Album(_, _)) {
+                !self.c.excludes_recording(&self.data.tracks[i])
             } else {
                 !self.c.hidden.contains(id)
+                    && (self.mode != Mode::Workout || !self.c.filters_rap(&self.data.tracks[i]))
             }) && words.iter().all(|w| self.terms[i].contains(w))
         });
         rows
@@ -506,6 +583,53 @@ impl Library {
             .get(&(a.into(), b.into()))
             .and_then(|v| v.first())
             .map(|&i| self.data.tracks[i].id.as_str())
+    }
+    pub fn shelf_names(&self) -> Vec<&str> {
+        let mut names = Vec::new();
+        for shelf in &self.c.shelves {
+            if shelf
+                .tracks
+                .iter()
+                .any(|id| self.ids.get(id).is_some_and(|i| self.work.contains(i)))
+            {
+                names.push(shelf.name.as_str());
+            }
+        }
+        for pick in &self.picks {
+            if !names.contains(&pick.group.as_str())
+                && self
+                    .albums
+                    .get(&(pick.artist.clone(), pick.album.clone()))
+                    .is_some_and(|rows| rows.iter().any(|i| self.work.contains(i)))
+            {
+                names.push(&pick.group);
+            }
+        }
+        names
+    }
+
+    pub fn shuffle_collections(&self, name: &str) -> Vec<(String, Page)> {
+        let candidates: Vec<_> = if self.c.omit_playlists {
+            self.shelf_names()
+                .into_iter()
+                .map(|s| (s.to_owned(), Page::Group(s.to_owned())))
+                .collect()
+        } else {
+            self.data
+                .playlists
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (m.name.clone(), Page::Playlist(i)))
+                .collect()
+        };
+        let mut matches: Vec<_> = candidates
+            .into_iter()
+            .filter(|(label, _)| fold(label).contains(name))
+            .collect();
+        if matches.iter().any(|(label, _)| fold(label) == name) {
+            matches.retain(|(label, _)| fold(label) == name);
+        }
+        matches
     }
     pub fn album_cards(&self, p: &Page) -> Vec<Pick> {
         self.picks
@@ -605,6 +729,66 @@ mod tests {
         q.remove(0);
         assert_eq!(q.position, Some(0));
         assert_eq!(q.ids, ["b", "c", "a", "c"]);
+    }
+
+    #[test]
+    fn workout_shelves_filter_albums_search_and_shuffle_but_preserve_the_shared_queue() {
+        let mut lib = Library {
+            mode: Mode::Workout,
+            ..Default::default()
+        };
+        lib.c = serde_json::from_str(r#"{"playlists":["gym"]}"#).unwrap();
+        assert!(!lib.c.omit_playlists && !lib.c.exclude_rap && lib.c.shelves.is_empty());
+        lib.c.omit_playlists = true;
+        lib.c.exclude_rap = true;
+        lib.c.rap_recordings.insert("crossover".into());
+        let release = ("Producer".to_owned(), "Debut".to_owned());
+        for (id, album, genre) in [
+            ("cut", "Debut", "Drum & Bass"),
+            ("verse", "Debut", "Trap / Hip-Hop"),
+            ("remix", "Single", "Dance"),
+            ("crossover", "Single", "Dance"),
+            ("old-pin", "Other", "Trance"),
+        ] {
+            let mut t = Track::loose(id);
+            t.album_artist = release.0.clone();
+            t.album = album.into();
+            t.genre = Some(genre.into());
+            lib.add_file(t);
+        }
+        lib.c.shelves.push(Shelf {
+            name: "Producer".into(),
+            albums: vec![release.clone()],
+            tracks: ["cut", "remix", "crossover"].map(String::from).to_vec(),
+        });
+        lib.picks.push(Pick {
+            group: "Producer".into(),
+            artist: release.0.clone(),
+            album: release.1.clone(),
+        });
+        lib.data.playlists.push(Mix {
+            name: "gym".into(),
+            ids: vec!["old-pin".into()],
+            persistent_key: None,
+        });
+        lib.queue.ids = vec!["verse".into(), "cut".into()];
+        lib.rebuild();
+        assert_eq!(lib.rows(&Page::WorkTracks, ""), [0, 2]);
+        assert_eq!(lib.rows(&Page::Group("Producer".into()), ""), [0, 2]);
+        assert_eq!(lib.rows(&Page::Album(release.0, release.1), ""), [0]);
+        assert_eq!(lib.rows(&Page::All, ""), [0, 2, 4]);
+        assert!(lib.rows(&Page::Playlist(0), "").is_empty());
+        assert!(lib.shuffle_collections("gym").is_empty());
+        assert_eq!(
+            lib.shuffle_collections("produc"),
+            [("Producer".to_owned(), Page::Group("Producer".to_owned()))]
+        );
+        lib.picks.clear();
+        assert_eq!(lib.shelf_names(), ["Producer"]);
+        assert_eq!(lib.rows(&Page::Queue, ""), [1, 0]);
+        lib.switch_mode(Mode::Work);
+        assert_eq!(lib.rows(&Page::All, ""), [0, 1, 2, 3, 4]);
+        assert_eq!(lib.rows(&Page::Playlist(0), ""), [4]);
     }
 
     #[test]

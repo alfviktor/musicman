@@ -5,6 +5,13 @@ import MusicKit
 import UIKit
 import UniformTypeIdentifiers
 
+@_cdecl("pw_library_cache_is_stale") func libraryCacheIsStale() -> Bool {
+    guard MusicAuthorization.currentStatus == .authorized else { return false }
+    if ProcessInfo.processInfo.arguments.contains("--refresh") { return true }
+    guard let indexed = try? Library.cache.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return false }
+    return MPMediaLibrary.default().lastModifiedDate > indexed
+}
+
 extension Library {
     static func read() throws -> Self {
         guard MusicAuthorization.currentStatus == .authorized else {

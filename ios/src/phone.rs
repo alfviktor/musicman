@@ -211,10 +211,36 @@ impl Workspace {
             cx,
         ));
         let mut group = String::new();
-        for (i, p) in self.lib.album_cards(&Page::Work).into_iter().enumerate() {
+        let cards = self.lib.album_cards(&Page::Work);
+        for (i, name) in self
+            .lib
+            .shelf_names()
+            .into_iter()
+            .filter(|name| !cards.iter().any(|p| p.group == *name))
+            .enumerate()
+        {
+            feed = feed.child(self.destination(
+                ("phone-tracks-only", i),
+                name.to_owned(),
+                "Browse tracks".into(),
+                Page::Group(name.to_owned()),
+                cx,
+            ));
+        }
+        for (i, p) in cards.into_iter().enumerate() {
             if group != p.group {
                 group = p.group.clone();
-                feed = feed.child(rack::faceplate(&group.to_uppercase()));
+                if self.lib.c.shelves.iter().any(|s| s.name == group) {
+                    feed = feed.child(self.destination(
+                        ("phone-shelf", i),
+                        group.clone(),
+                        "Browse tracks".into(),
+                        Page::Group(group.clone()),
+                        cx,
+                    ));
+                } else {
+                    feed = feed.child(rack::faceplate(&group.to_uppercase()));
+                }
             }
             let dest = Page::Album(p.artist.clone(), p.album.clone());
             feed = feed.child(
@@ -273,6 +299,9 @@ impl Workspace {
                 Page::Hidden,
                 cx,
             ));
+        }
+        if self.lib.c.omit_playlists {
+            return feed;
         }
         if !self.lib.data.playlists.is_empty() {
             feed = feed.child(rack::faceplate("PLAYLISTS"));

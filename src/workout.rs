@@ -1,5 +1,5 @@
 //! Build a workout rotation from this listener's library, keeping exact recordings.
-use crate::library::{Index, Pick, fold};
+use crate::library::{Curation, Index, Pick, fold};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
@@ -26,8 +26,25 @@ fn bass_tag(text: &str) -> bool {
         .any(|s| tag.contains(s))
 }
 
+pub fn rap_genre(genre: &str) -> bool {
+    let normalized = fold(genre);
+    let mut previous = "";
+    for word in normalized
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        if matches!(word, "rap" | "hiphop" | "grime" | "drill" | "gangsta")
+            || (previous == "hip" && word == "hop")
+        {
+            return true;
+        }
+        previous = word;
+    }
+    false
+}
+
 impl Rotation {
-    pub fn build(data: &Index, ids: &HashMap<String, usize>) -> Self {
+    pub fn build(data: &Index, ids: &HashMap<String, usize>, curation: &Curation) -> Self {
         let count = data.tracks.len();
         let mut replay = vec![0_u32; count];
         let mut gym = vec![0_u32; count];
@@ -63,6 +80,9 @@ impl Rotation {
         }
         let mut pools: [Vec<(i32, usize)>; 3] = Default::default();
         for (i, track) in data.tracks.iter().enumerate() {
+            if curation.excludes_recording(track) {
+                continue;
+            }
             let artist = fold(&track.artist);
             let genre = fold(track.genre.as_deref().unwrap_or_default());
             let title = fold(&track.title);
@@ -74,6 +94,14 @@ impl Rotation {
             ]
             .iter()
             .any(|a| artist == *a || artist.starts_with(&format!("{a} &")));
+            if curation.omit_playlists
+                && !favorite
+                && track.play_count == 0
+                && replay[i] == 0
+                && !curation.included.contains(&track.id)
+            {
+                continue;
+            }
             let dnb = bass[i] || bass_tag(&genre) || favorite;
             let energetic = dnb
                 || [
@@ -236,7 +264,7 @@ mod tests {
             .enumerate()
             .map(|(i, t)| (t.id.clone(), i))
             .collect();
-        let result = Rotation::build(&data, &ids);
+        let result = Rotation::build(&data, &ids, &Curation::default());
         assert_eq!(result.rows, [0, 1, 5, 2]);
         assert!(result.playlists.contains("Drum & Run"));
         assert_eq!(result.picks[1].group, "Drum & bass gems");

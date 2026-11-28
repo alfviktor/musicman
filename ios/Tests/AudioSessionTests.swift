@@ -63,12 +63,16 @@ final class AudioSessionTests: XCTestCase {
         }
 
         let sink = engine.sink
+        let previousGains = engine.gains
         engine.sink = nil
         defer {
             engine.stop()
+            engine.gains = previousGains
             MobileSession.shared.releaseFileSession()
             engine.sink = sink
         }
+        // This test exercises the AVAudioPlayer route, independent of the host’s saved EQ.
+        try engine.setEQ(EqualizerGains(low: 0, mid: 0, high: 0))
         try await engine.play(.loose(url), prepareOnly: false, startAt: 0)
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertGreaterThan(try XCTUnwrap(engine.local).currentTime, 0)

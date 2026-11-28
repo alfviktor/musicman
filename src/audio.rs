@@ -7,6 +7,8 @@ use std::{
 unsafe extern "C" {
     fn pw_connect(cb: extern "C" fn(*const c_char));
     fn pw_send(method: *const c_char, text: *const c_char);
+    #[cfg(target_os = "ios")]
+    fn pw_library_cache_is_stale() -> bool;
     fn pw_shutdown();
     fn pw_activate_existing();
     fn pw_pump();
@@ -43,4 +45,15 @@ pub fn pump() {
 
 pub fn activate_existing() {
     unsafe { pw_activate_existing() }
+}
+
+pub fn library_cache_is_stale() -> bool {
+    #[cfg(target_os = "ios")]
+    unsafe {
+        pw_library_cache_is_stale()
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        false
+    }
 }
