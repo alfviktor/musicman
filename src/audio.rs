@@ -5,6 +5,8 @@ use std::{
     sync::OnceLock,
 };
 unsafe extern "C" {
+    #[cfg(target_os = "macos")]
+    fn pw_library_worker(operation: i32) -> i32;
     fn pw_connect(cb: extern "C" fn(*const c_char));
     fn pw_send(method: *const c_char, text: *const c_char);
     #[cfg(target_os = "ios")]
@@ -56,4 +58,14 @@ pub fn library_cache_is_stale() -> bool {
     {
         false
     }
+}
+
+#[cfg(target_os = "macos")]
+pub fn library_worker(operation: &str) -> i32 {
+    let operation = match operation {
+        "artwork" => 1,
+        "refresh" => 2,
+        _ => return 1,
+    };
+    unsafe { pw_library_worker(operation) }
 }

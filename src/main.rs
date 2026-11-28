@@ -75,7 +75,14 @@ fn check(rx: async_channel::Receiver<Value>) -> Result<(), String> {
         .iter()
         .filter_map(|p| s.cover_id(&p.artist, &p.album))
         .collect();
-    audio::send("covers", json!(ids));
+    let missing: Vec<_> = ids
+        .iter()
+        .copied()
+        .filter(|id| !library::cover_path(id).is_file())
+        .collect();
+    if !missing.is_empty() {
+        audio::send("covers", json!(missing));
+    }
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(15)
         && ids.iter().any(|id| {
@@ -131,6 +138,11 @@ fn check(rx: async_channel::Receiver<Value>) -> Result<(), String> {
     Ok(())
 }
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--library-worker") {
+        std::process::exit(audio::library_worker(
+            &std::env::args().nth(2).unwrap_or_default(),
+        ));
+    }
     if std::env::args().any(|s| s == "--check") {
         let result = check(audio::connect());
         audio::shutdown();

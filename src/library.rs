@@ -1,6 +1,7 @@
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::OnceCell,
     collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
@@ -24,6 +25,13 @@ pub fn cover_path(id: &str) -> PathBuf {
         return cache().join("covers-v1").join(format!("{folder}.jpg"));
     }
     cache().join("covers-v1").join(format!("{id}.jpg"))
+}
+#[cfg(target_os = "macos")]
+pub fn thumbnail_path(id: &str, pixels: u16) -> PathBuf {
+    cache()
+        .join("covers-v1")
+        .join(pixels.to_string())
+        .join(format!("{id}.jpg"))
 }
 pub fn settings() -> PathBuf {
     home().join("Library/Application Support/Pocketwheel")
@@ -70,6 +78,9 @@ pub struct Track {
     pub play_count: u32,
 }
 impl Track {
+    fn filter_text(&self) -> Box<str> {
+        fold(&format!("{} {} {}", self.title, self.artist, self.album)).into_boxed_str()
+    }
     pub fn loose(url: &str) -> Self {
         let name = url::Url::parse(url)
             .ok()
@@ -169,7 +180,52 @@ pub struct Queue {
     pub mode: String,
     pub bookmark: Option<Bookmark>,
 }
+pub struct QueueStep {
+    pub id: String,
+    pub index: usize,
+    // A shuffled loop chooses its new order once, when it is staged.
+    order: Option<Vec<String>>,
+}
+pub enum Upcoming {
+    Stream,
+    Direct,
+    Skip,
+}
 impl Queue {
+    pub fn upcoming(&self, limit: usize, classify: impl Fn(&str) -> Upcoming) -> Vec<QueueStep> {
+        let mut queue = self.clone();
+        let mut steps = Vec::new();
+        for _ in 0..limit {
+            let reshuffle = queue.shuffled
+                && queue.mode == "All"
+                && queue.position.is_some_and(|i| i + 1 == queue.ids.len());
+            let Some(next) = queue.next(false) else { break };
+            let Some(index) =
+                queue.playable_from(next, |id| !matches!(classify(id), Upcoming::Skip))
+            else {
+                break;
+            };
+            let id = &queue.ids[index];
+            if matches!(classify(id), Upcoming::Direct) {
+                break;
+            }
+            steps.push(QueueStep {
+                id: id.clone(),
+                index,
+                order: reshuffle.then(|| queue.ids.clone()),
+            });
+            queue.position = Some(index);
+        }
+        steps
+    }
+    pub fn follow(&mut self, step: &QueueStep) {
+        if let Some(order) = &step.order {
+            self.ids.clone_from(order)
+        }
+        self.position = Some(step.index);
+        self.bookmark = None;
+    }
+
     pub fn resume_point(&self) -> Option<&Bookmark> {
         let id = self.ids.get(self.position?)?;
         self.bookmark.as_ref().filter(|b| {
@@ -301,8 +357,8 @@ pub struct Library {
     pub c: Curation,
     pub replay: HashMap<(String, String), Vec<String>>,
     pub queue: Queue,
-    terms: Vec<String>,
-    search_index: Vec<crate::search::Entry>,
+    terms: OnceCell<Vec<Box<str>>>,
+    search_index: OnceCell<Vec<crate::search::Entry>>,
     work: HashSet<usize>,
     pub mode: Mode,
     other_picks: Vec<Pick>,
@@ -323,9 +379,6 @@ impl Library {
                 .entry((t.album_artist.clone(), t.album.clone()))
                 .or_default()
                 .push(i);
-            s.search_index.push(crate::search::Entry::new(t));
-            s.terms
-                .push(fold(&format!("{} {} {}", t.title, t.artist, t.album)));
         }
         for v in s.albums.values_mut() {
             v.sort_by_key(|&i| {
@@ -468,9 +521,12 @@ impl Library {
             return i;
         }
         let i = self.data.tracks.len();
-        self.search_index.push(crate::search::Entry::new(&t));
-        self.terms
-            .push(fold(&format!("{} {} {}", t.title, t.artist, t.album)));
+        if let Some(index) = self.search_index.get_mut() {
+            index.push(crate::search::Entry::new(&t));
+        }
+        if let Some(terms) = self.terms.get_mut() {
+            terms.push(t.filter_text());
+        }
         if !t.album.is_empty() {
             self.albums
                 .entry((t.album_artist.clone(), t.album.clone()))
@@ -601,6 +657,10 @@ impl Library {
         }
         let query = fold(q);
         let words: Vec<_> = query.split_whitespace().collect();
+        let terms = (!words.is_empty()).then(|| {
+            self.terms
+                .get_or_init(|| self.data.tracks.iter().map(Track::filter_text).collect())
+        });
         rows.retain(|&i| {
             let id = &self.data.tracks[i].id;
             (if *p == Page::Hidden {
@@ -614,7 +674,7 @@ impl Library {
             } else {
                 !self.c.hidden.contains(id)
                     && (self.mode != Mode::Workout || !self.c.filters_rap(&self.data.tracks[i]))
-            }) && words.iter().all(|w| self.terms[i].contains(w))
+            }) && terms.is_none_or(|terms| words.iter().all(|w| terms[i].contains(w)))
         });
         rows
     }
@@ -624,6 +684,13 @@ impl Library {
         };
         let mut matches: Vec<_> = self
             .search_index
+            .get_or_init(|| {
+                self.data
+                    .tracks
+                    .iter()
+                    .map(crate::search::Entry::new)
+                    .collect()
+            })
             .iter()
             .enumerate()
             .filter_map(|(i, entry)| {
@@ -765,6 +832,23 @@ mod tests {
         assert!(restored.resume_point().is_none());
     }
     #[test]
+    fn search_indexes_stay_lazy_and_include_later_imports() {
+        let mut library = Library::default();
+        let mut one = Track::loose("file:///one.wav");
+        one.title = "Between Worlds".into();
+        library.add_file(one);
+        assert_eq!(library.rows(&Page::Files, ""), vec![0]);
+        assert!(library.terms.get().is_none() && library.search_index.get().is_none());
+        assert_eq!(library.rows(&Page::Search, "betwen wrlds"), vec![0]);
+        assert_eq!(library.rows(&Page::Files, "BETWEEN"), vec![0]);
+
+        let mut two = Track::loose("file:///two.wav");
+        two.title = "Orphée".into();
+        library.add_file(two);
+        assert_eq!(library.rows(&Page::Search, "orphee"), vec![1]);
+        assert_eq!(library.rows(&Page::Files, "orphee"), vec![1]);
+    }
+    #[test]
     fn unavailable_recordings_skip_duplicates_in_the_current_order() {
         let mut q = Queue {
             ids: ["gone", "gone", "live"].map(String::from).to_vec(),
@@ -793,6 +877,50 @@ mod tests {
         q.shuffled = true;
         assert_eq!(q.next(false), Some(0));
         assert_ne!(q.ids[0], "c");
+    }
+
+    #[test]
+    fn native_upcoming_follows_occurrences_and_stops_at_local_audio() {
+        let mut q = Queue {
+            ids: ["a", "gone", "b", "b", "file", "c"]
+                .map(String::from)
+                .to_vec(),
+            position: Some(0),
+            ..Default::default()
+        };
+        let classify = |id: &str| match id {
+            "gone" => Upcoming::Skip,
+            "file" => Upcoming::Direct,
+            _ => Upcoming::Stream,
+        };
+        let plan = q.upcoming(12, classify);
+        assert_eq!(plan.iter().map(|s| s.index).collect::<Vec<_>>(), [2, 3]);
+        q.follow(&plan[1]);
+        assert_eq!(q.position, Some(3));
+        assert!(q.upcoming(12, classify).is_empty());
+        q.insert(vec!["next".into()], true);
+        assert_eq!(q.upcoming(12, classify)[0].id, "next");
+        q.move_entry(6, 4);
+        assert_eq!(q.upcoming(12, classify)[0].id, "c");
+        q.mode = "One song".into();
+        let repeats = q.upcoming(4, classify);
+        assert_eq!(repeats.len(), 4);
+        assert!(repeats.iter().all(|s| s.index == 3 && s.id == "b"));
+    }
+
+    #[test]
+    fn native_shuffled_loop_commits_the_order_that_was_actually_played() {
+        let mut q = queue();
+        q.shuffled = true;
+        q.mode = "All".into();
+        q.position = Some(2);
+        let plan = q.upcoming(8, |_| Upcoming::Stream);
+        assert_eq!(plan.len(), 8);
+        assert_ne!(plan[0].id, q.ids[2]);
+        for step in &plan {
+            q.follow(step);
+            assert_eq!(q.ids[q.position.unwrap()], step.id);
+        }
     }
 
     #[test]

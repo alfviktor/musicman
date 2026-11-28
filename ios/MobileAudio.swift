@@ -243,20 +243,6 @@ struct OutputDevice {
     }
 }
 
-// MusicKit can acknowledge Play while its clock is still paused or buffering.
-struct MusicKitStartup {
-    private var lastPlayingTime: TimeInterval?
-
-    mutating func advanced(_ status: MusicKit.MusicPlayer.PlaybackStatus, at time: TimeInterval) -> Bool {
-        guard status == .playing, time.isFinite, time >= 0 else {
-            lastPlayingTime = nil
-            return false
-        }
-        defer { lastPlayingTime = time }
-        return lastPlayingTime.map { time > $0 } ?? false
-    }
-}
-
 @MainActor final class MobileSession: NSObject {
     static let shared = MobileSession()
     private(set) var epoch = 0
@@ -314,7 +300,7 @@ struct MusicKitStartup {
         ListeningHistory.shared.interrupted()
         engine.local?.pause()
         engine.filtered?.pause()
-        if engine.kitActive { engine.player.pause() }
+        if engine.kitActive { engine.stream.boundary.pause(); engine.player.pause() }
         engine.playing = false
         engine.matchedDevice = nil
         engine.matcher.restore(wait: false)

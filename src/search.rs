@@ -16,23 +16,24 @@ fn words(text: &str) -> String {
     out
 }
 
-pub struct Entry {
-    fields: [String; 3],
-    artist_initials: String,
-}
+pub struct Entry(Box<str>);
 
 impl Entry {
     pub fn new(t: &Track) -> Self {
         let artist = words(&t.artist);
-        let initials = artist
-            .split_whitespace()
-            .filter(|s| !matches!(*s, "the" | "and" | "feat"))
-            .filter_map(|s| s.chars().next())
-            .collect();
-        Self {
-            fields: [words(&t.title), artist, words(&t.album)],
-            artist_initials: initials,
-        }
+        let mut fields = words(&t.title);
+        fields.push('\0');
+        fields.push_str(&artist);
+        fields.push('\0');
+        fields.push_str(&words(&t.album));
+        fields.push('\0');
+        fields.extend(
+            artist
+                .split_whitespace()
+                .filter(|word| !matches!(*word, "the" | "and" | "feat"))
+                .filter_map(|word| word.chars().next()),
+        );
+        Self(fields.into_boxed_str())
     }
 }
 
@@ -61,27 +62,30 @@ impl Query {
     }
 
     pub fn score(&self, entry: &Entry) -> Option<i32> {
-        let [title, artist, album] = &entry.fields;
-        let initials = self.compact.len() >= 2 && self.compact == entry.artist_initials;
+        // Normalization removes control characters, so even an empty field has an unambiguous boundary.
+        let mut parts = entry.0.split('\0');
+        let [title, artist, album, artist_initials] =
+            std::array::from_fn(|_| parts.next().unwrap_or_default());
+        let initials = self.compact.len() >= 2 && self.compact == artist_initials;
         let mut score = if initials { 240 } else { 0 };
-        if *title == self.phrase {
+        if title == self.phrase {
             score += 520
         } else if title.starts_with(&self.phrase) {
             score += 105
         }
-        if *artist == self.phrase {
+        if artist == self.phrase {
             score += 290
         } else if artist.starts_with(&self.phrase) {
             score += 60
         }
-        if *album == self.phrase {
+        if album == self.phrase {
             score += 190
         } else if album.starts_with(&self.phrase) {
             score += 35
         }
         for token in &self.tokens {
             let mut best = if initials { 65 } else { 0 };
-            for (field, weight) in entry.fields.iter().zip([12, 9, 4]) {
+            for (field, weight) in [title, artist, album].into_iter().zip([12, 9, 4]) {
                 for (at, word) in field.split_ascii_whitespace().enumerate() {
                     let quality = token_quality(token, word);
                     if quality != 0 {

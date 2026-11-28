@@ -62,29 +62,60 @@ func emit(_ sink: EventSink?, _ kind: String, _ data: [String: Any] = [:]) {
 }
 
 #if os(macOS)
-private actor Artwork {
+actor Artwork {
     static let shared = Artwork()
     static let directory = Library.cache.deletingLastPathComponent().appendingPathComponent("covers-v1")
-    func load(ids: [String], sink: EventSink?) throws {
+    private static func jpeg(_ source: CGImageSource, pixels: Int, to url: URL) -> Bool {
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: pixels, kCGImageSourceCreateThumbnailWithTransform: true]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return false }
+        let output = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else { return false }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
+        return CGImageDestinationFinalize(dest) && (try? (output as Data).write(to: url, options: .atomic)) != nil
+    }
+
+    static func extract(_ ids: [String]) throws -> [String] {
         let fm = FileManager.default
-        try fm.createDirectory(at:Self.directory,withIntermediateDirectories:true)
-        var pending = Set(ids.filter { $0.count == 16 && $0.allSatisfy(\.isHexDigit) && !fm.fileExists(atPath:Self.directory.appendingPathComponent($0+".jpg").path) })
-        guard !pending.isEmpty else { return }
-        let library = try ITLibrary(apiVersion:"1.0")
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        var pending = Set(ids.filter { $0.count == 16 && $0.allSatisfy(\.isHexDigit) })
+        let path = { (id: String) in directory.appendingPathComponent(id + ".jpg") }
+        var found = pending.filter { fm.fileExists(atPath: path($0).path) }
+        pending.subtract(found)
+        guard !pending.isEmpty else { return Array(found) }
+        let library = try ITLibrary(apiVersion: "1.0")
+        defer { library.unloadData() }
         for item in library.allMediaItems {
-            let id = String(format:"%016llX",item.persistentID.uint64Value)
+            let id = String(format: "%016llX", item.persistentID.uint64Value)
             guard pending.remove(id) != nil else { continue }
-            autoreleasepool {
-                guard let data = item.artwork?.imageData, let source = CGImageSourceCreateWithData(data as CFData,nil),
-                      let thumb = CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:520,kCGImageSourceCreateThumbnailWithTransform:true] as CFDictionary) else { return }
-                let output = NSMutableData()
-                guard let dest = CGImageDestinationCreateWithData(output,UTType.jpeg.identifier as CFString,1,nil) else { return }
-                CGImageDestinationAddImage(dest,thumb,[kCGImageDestinationLossyCompressionQuality:0.88] as CFDictionary)
-                if CGImageDestinationFinalize(dest), (try? (output as Data).write(to:Self.directory.appendingPathComponent(id+".jpg"),options:.atomic)) != nil { emit(sink,"cover",["id":id]) }
-            }
+            if autoreleasepool(invoking: {
+                guard let data = item.artwork?.imageData,
+                      let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+                return jpeg(source, pixels: 520, to: path(id))
+            }) { found.insert(id) }
             if pending.isEmpty { break }
         }
+        return Array(found)
     }
+
+    func thumbnails(_ ids: [String], sink: EventSink?) {
+        let fm = FileManager.default
+        let sizes = [112, 336]
+        for pixels in sizes { try? fm.createDirectory(at: Self.directory.appendingPathComponent(String(pixels)), withIntermediateDirectories: true) }
+        for id in Set(ids) where id.count == 16 && id.allSatisfy(\.isHexDigit) {
+            let name = id + ".jpg"
+            let ready = autoreleasepool {
+                guard let source = CGImageSourceCreateWithURL(Self.directory.appendingPathComponent(name) as CFURL,
+                        [kCGImageSourceShouldCache: false] as CFDictionary) else { return false }
+                return sizes.allSatisfy { pixels in
+                    let target = Self.directory.appendingPathComponent(String(pixels)).appendingPathComponent(name)
+                    return fm.fileExists(atPath: target.path) || Self.jpeg(source, pixels: pixels, to: target)
+                }
+            }
+            emit(sink, "thumbnail", ["id": id, "ready": ready])
+        }
+    }
+
 }
 
 #endif
@@ -101,15 +132,28 @@ private actor Artwork {
     var id = "", source = "", playing = false
     var sourceRate: Double?
     var timer: Timer?
-    var generation = 0
+    var playbackID: UInt64 = 0
+    var stream = StreamQueue()
+    var didFinish = false
     var transitioning = false
     var matchedDevice: String?
     let matcher = RateMatcher()
     var songs: [String: Song] = [:]
-    var position: Double { filtered?.position ?? local?.currentTime ?? (kitActive ? player.playbackTime : 0) }
+    var songOrder = [String]()
+    var resolving = [String: Task<Song, Error>]()
+    var primer: StreamPrimer?
+    var position: Double {
+        if let time = filtered?.position ?? local?.currentTime { return time }
+        guard kitActive else { return 0 }
+        let raw = player.playbackTime
+        // A disconnected controller can report zero before the user presses Play again.
+        if !didFinish && !playing && raw <= 0 { return streamResumeTime }
+        return raw
+    }
+    var streamResumeTime: Double = 0
     var streamDuration: Double = 0
     var duration: Double { filtered?.duration ?? local?.duration ?? (kitActive ? streamDuration : 0) }
-    func info(_ kind: String = "state") {
+    func info(_ kind: String = "state", _ extra: [String: Any] = [:]) {
         #if os(iOS)
         ListeningHistory.shared.sample(position: position, playing: playing, duration: duration)
         MobileRemote.shared.update(playing: playing, position: filtered?.position ?? local?.currentTime ?? 0,
@@ -117,30 +161,44 @@ private actor Artwork {
         #endif
         let device = OutputDevice.current()
         let variant = kitActive ? player.state.audioVariant?.description : nil
-        emit(sink,kind,["id":id,"playing":playing,"source":source,"active":variant ?? (kitActive ? "Unreported by MusicKit" : ""),
+        emit(sink,kind,["playbackID":playbackID,"occurrence":stream.occurrence,"stream":kitActive,"id":id,"playing":playing,"source":source,"active":variant ?? (kitActive ? "Unreported by MusicKit" : ""),
                         "output":device?.summary ?? "Output unavailable","matching":matchedDevice != nil,"canMatch":device?.canMatch ?? false,
                         "eqRoute":kitActive ? "MusicKit bypass" : filtered != nil ? "Active on local file" : "Bypassed",
                         "position":position,
-                        "duration":duration])
+                        "duration":duration].merging(extra) { _, new in new })
     }
     func stop(historyReason: String = "closed") {
+        if let primer {
+            self.primer = nil
+            if let preparation = primer.preparation {
+                preparation.cancel()
+                player.stop()
+            }
+        }
         #if os(iOS)
         ListeningHistory.shared.finish(historyReason, position: position)
         MobileRemote.shared.release()
         #endif
+        stream.cancel()
+        stream = StreamQueue()
+        didFinish = true
         timer?.invalidate(); timer = nil
         filtered?.stop(); filtered = nil; fileURL = nil
         local?.stop(); local = nil
         if kitActive { player.stop(); kitActive = false }
         playing = false
     }
-    func play(_ track: Track, prepareOnly: Bool, startAt: Double, mode: String = "Work", transition: String = "replaced") async throws {
+    func play(_ track: Track, prepareOnly: Bool, startAt: Double, mode: String = "Work", transition: String = "replaced", playbackID: UInt64 = 0) async throws {
         guard !transitioning else { throw PlayerError("Playback is already loading.") }
         transitioning = true; defer { transitioning = false }
-        generation += 1
-        stop(historyReason: transition); streamDuration = track.seconds; id = track.id; source = ""; sourceRate = nil
+        let preparation = primer?.id == track.id ? primer?.preparation : nil
+        if preparation != nil { primer = nil }
+        stop(historyReason: transition)
+        self.playbackID = playbackID
+        didFinish = false
+        streamDuration = track.seconds; id = track.id; source = ""; sourceRate = nil
+        let route = PlaybackRoute()
         #if os(iOS)
-        let routeEpoch = MobileSession.shared.epoch
         let fileURL = MobileLibrary.fileURL(for: track)
         #else
         let fileURL = track.file
@@ -156,7 +214,7 @@ private actor Artwork {
                 try await match()
             }
             #if os(iOS)
-            guard prepareOnly || routeEpoch == MobileSession.shared.epoch else { throw PlayerError("Output changed. Press Play to resume.") }
+            if !prepareOnly { try route.check() }
             #endif
             try openFile(file, gains: gains, position: startAt, audible: !prepareOnly)
 
@@ -172,37 +230,30 @@ private actor Artwork {
                 throw PlayerError("Allow Music access in System Settings → Privacy & Security → Media & Apple Music.")
                 #endif
             }
-            let song: Song
-            if let cached = songs[track.id] { song = cached } else {
-                song = try await SongResolver.resolve(track)
-                if songs.count >= 64 {songs.removeAll(keepingCapacity:true)}
-                songs[track.id] = song
-            }
-            #if os(iOS)
-            source = "Apple Music"
-            #else
-            if let url = track.package, let q = AudioQuality.download(url) { source = "Download · " + q.label; sourceRate = q.hz }
-            else { source = "Apple Music stream" }
-            #endif
-            streamDuration = song.duration ?? track.seconds
-            player.queue = [song]; kitActive = true
+            let song = try await song(for: track)
+            let entry = streamEntry(track, song: song, mode: mode)
+            display(entry)
+            stream.bindings = [entry]
+            if let preparation {
+                // Adopt the silent preparation already in flight for this exact selection.
+                _ = await preparation.result
+                try route.check()
+            } else { player.queue = [song] }
+            kitActive = true
             #if os(macOS)
             if prepareOnly && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 {
                 if #available(macOS 26.4, *) { player.queue.affectsListeningHistory = false }
             }
             #endif
-            if prepareOnly || startAt > 0 {try await player.prepareToPlay()}
-            if startAt > 0 {player.playbackTime = min(startAt,song.duration ?? startAt)}
+            if (prepareOnly || startAt > 0) && (preparation == nil || !player.isPreparedToPlay) {
+                try await requestStream(prepareOnly: true, on: route)
+            }
+            if startAt > 0 {streamResumeTime = min(startAt,song.duration ?? startAt); player.playbackTime = streamResumeTime}
             if !prepareOnly {
                 try await match()
-                #if os(iOS)
-                guard routeEpoch == MobileSession.shared.epoch else { throw PlayerError("Output changed. Press Play to resume.") }
-                #endif
-                #if os(iOS)
-                try await startMusicKit(on: routeEpoch)
-                #else
-                try await player.play()
-                #endif
+                try await requestStream(prepareOnly: false, on: route, resumeAt: streamResumeTime)
+                if player.state.repeatMode != MusicPlayer.RepeatMode.none { player.state.repeatMode = MusicPlayer.RepeatMode.none }
+                if player.state.shuffleMode != MusicPlayer.ShuffleMode.off { player.state.shuffleMode = MusicPlayer.ShuffleMode.off }
             }
         }
         if prepareOnly { info("prepared"); stop(); return }
@@ -212,42 +263,17 @@ private actor Artwork {
         if !kitActive { MobileRemote.shared.claim(track) }
         #endif
         info("started")
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats:true) { [weak self] _ in
+        if kitActive { observeStream() }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, !self.transitioning else { return }
-                if self.kitActive {
-                    let status = self.player.state.playbackStatus
-                    if status == .stopped { self.finish(); return }
-                    self.playing = status == .playing
-                }
-                self.info()
+                guard let self, !self.transitioning, !self.didFinish else { return }
+                self.sampleStream()
+                if !self.didFinish { self.info() }
             }
         }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
-    #if os(iOS)
-    private func startMusicKit(on epoch: Int) async throws {
-        try await player.play()
-        // The play request can return before the playback state changes.
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(12))
-        var startup = MusicKitStartup()
-        while true {
-            guard epoch == MobileSession.shared.epoch else {
-                player.pause()
-                throw PlayerError("Output changed. Press Play to resume.")
-            }
-            if startup.advanced(player.state.playbackStatus, at: player.playbackTime) {
-                return
-            }
-            guard clock.now < deadline else {
-                player.pause()
-                throw PlayerError("Apple Music stayed paused. Tap Play to retry.")
-            }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-    }
-    #endif
-
     func openFile(_ url: URL, gains: EqualizerGains, position: Double, audible: Bool) throws {
         // Build the replacement first so a decoder or graph error preserves the existing player.
         let previousLocal = local, previousEQ = filtered
@@ -294,8 +320,11 @@ private actor Artwork {
         if let hz = sourceRate, abs(device.rate-hz)>1 {try await matcher.apply(device,hz:hz)}
     }
     func finish() {
+        guard !didFinish else { return }
+        didFinish = true
+        stream.cancel()
         #if os(iOS)
-        ListeningHistory.shared.finish(kitActive ? "kitStopped" : "completed", position: position)
+        ListeningHistory.shared.finish("completed", position: duration)
         #endif
         timer?.invalidate(); timer = nil; playing = false; info("ended")
     }
@@ -305,7 +334,7 @@ private actor Artwork {
     private func decodeFailed(_ player: AVAudioPlayer) {
         guard player === local else { return }
         stop(historyReason: "unavailable")
-        emit(sink, "unavailable", ["id":id])
+        emit(sink, "unavailable", ["playbackID":playbackID,"id":id])
     }
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         Task { @MainActor in self.decodeFailed(player) }
@@ -333,14 +362,20 @@ private actor Artwork {
     private func perform(_ method: String, _ bytes: Data) async throws {
         switch method {
         case "play","prepare":
-            struct Start: Decodable { let startAt: Double?; let mode: String?; let transition: String? }
+            struct Start: Decodable { let startAt: Double?; let mode: String?; let transition: String?; let playbackID: UInt64? }
             do {
                 let decoder = JSONDecoder()
                 let track = try decoder.decode(Track.self,from:bytes)
                 let start = try decoder.decode(Start.self,from:bytes)
                 try await play(track,prepareOnly:method=="prepare",startAt:max(0,start.startAt ?? 0),
-                               mode: start.mode == "Workout" ? "Workout" : "Work", transition: start.transition == "skipped" ? "skipped" : "replaced")
+                               mode: start.mode == "Workout" ? "Workout" : "Work", transition: start.transition == "skipped" ? "skipped" : "replaced", playbackID: start.playbackID ?? 0)
             } catch {stop(historyReason: "error"); info(); throw error}
+        case "warm":
+            await prime(try JSONDecoder().decode(Track.self, from: bytes))
+        case "upcoming":
+            stage(try JSONDecoder().decode(StreamPlan.self, from: bytes))
+        case "endStream":
+            if try JSONDecoder().decode(UInt64.self, from: bytes) == playbackID { stop(); info() }
         case "toggle":
             guard !transitioning else { return }
             #if os(iOS)
@@ -352,16 +387,15 @@ private actor Artwork {
             } else if let local {if local.isPlaying {local.pause()} else {guard local.play() else {throw PlayerError("Could not resume file.")}}; playing = local.isPlaying}
             else if kitActive {
                 if player.state.playbackStatus == .playing {
+                    streamResumeTime = max(0, player.playbackTime)
+                    stream.boundary.pause()
                     player.pause()
                     playing = false
                 } else {
+                    stream.boundary.reset()
                     transitioning = true
                     defer { transitioning = false }
-                    #if os(iOS)
-                    try await startMusicKit(on: MobileSession.shared.epoch)
-                    #else
-                    try await player.play()
-                    #endif
+                    try await requestStream(prepareOnly: false, on: PlaybackRoute(), resumeAt: streamResumeTime)
                     playing = true
                 }
             }
@@ -374,7 +408,7 @@ private actor Artwork {
             #endif
             if let filtered { filtered.seek(t); if playing {try filtered.resume()} }
             else if let local { local.currentTime = max(0,min(t,local.duration)) }
-            else if kitActive { player.playbackTime = max(0,t) }
+            else if kitActive { stream.boundary.reset(); streamResumeTime = max(0,t); player.playbackTime = streamResumeTime }
             #if os(iOS)
             ListeningHistory.shared.seek(to: position)
             #endif
@@ -407,8 +441,25 @@ private actor Artwork {
             guard await MusicAuthorization.request() == .authorized else { throw PlayerError("Allow Media & Apple Music access in Settings, or import an audio file.") }
             fallthrough
         #endif
-        case "refresh": let dest=try await Task.detached {let lib=try Library.read(); try lib.save(); return Library.cache.path}.value; emit(sink,"library",["path":dest])
-        case "covers": try await Artwork.shared.load(ids:JSONDecoder().decode([String].self,from:bytes),sink:sink)
+        case "refresh":
+            #if os(macOS)
+            let _: Bool = try await MacLibraryWorker.shared.run("refresh", input: true)
+            #else
+            try await Task.detached { try Library.read().save() }.value
+            #endif
+            emit(sink, "library", ["path": Library.cache.path])
+        case "covers":
+            let ids = try JSONDecoder().decode([String].self, from: bytes)
+            #if os(macOS)
+            let found: [String] = try await MacLibraryWorker.shared.run("artwork", input: ids)
+            for id in found { emit(sink, "cover", ["id": id]) }
+            #else
+            try await Artwork.shared.load(ids: ids, sink: sink)
+            #endif
+        #if os(macOS)
+        case "thumbnails":
+            await Artwork.shared.thumbnails(try JSONDecoder().decode([String].self, from: bytes), sink: sink)
+        #endif
         #if os(iOS)
         case "prompt": try MobileLibrary.shared.prompt(JSONDecoder().decode(MobileLibrary.QueryPrompt.self, from: bytes), sink: sink)
         case "open": try MobileLibrary.shared.pick(sink: sink)
@@ -433,7 +484,7 @@ private actor Artwork {
         let engine = Engine.shared
         if (name == "play" || name == "toggle") && UnavailableTrack.matches(error) {
             engine.stop();
-            emit(engine.sink,"unavailable",["id":engine.id])
+            emit(engine.sink,"unavailable",["playbackID":engine.playbackID,"id":engine.id])
         } else { emit(engine.sink,"error",["action":name,"message":error.localizedDescription]) }
     } }
 }

@@ -7,6 +7,9 @@ fn main() {
         "native/Library.swift",
         "native/Quality.swift",
         "native/SongResolver.swift",
+        "native/MacLibraryWorker.swift",
+        "native/StreamQueue.swift",
+        "native/StreamStartup.swift",
     ];
     for source in sources {
         println!("cargo:rerun-if-changed={source}");
@@ -21,6 +24,7 @@ fn main() {
         .args([
             "swiftc",
             "-O",
+            "-whole-module-optimization",
             "-swift-version",
             "5",
             "-emit-library",

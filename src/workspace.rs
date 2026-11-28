@@ -60,6 +60,11 @@ pub struct Workspace {
     pub scroll: UniformListScrollHandle,
     pub pending: Option<(Queue, usize)>,
     unavailable: HashSet<String>,
+    playback_id: u64,
+    queue_revision: u64,
+    stream_occurrence: u64,
+    upcoming: Vec<QueueStep>,
+    followed: usize,
     pub current: Option<usize>,
     pub playing: bool,
     #[cfg(target_os = "ios")]
@@ -89,6 +94,8 @@ pub struct Workspace {
     pub back: Vec<Page>,
     requested: HashSet<String>,
     pub ready: HashSet<String>,
+    #[cfg(target_os = "macos")]
+    pub thumbnails: std::collections::HashMap<String, bool>,
 }
 impl Workspace {
     pub fn new(cx: &mut Context<Self>, receiver: async_channel::Receiver<Value>) -> Self {
@@ -138,6 +145,11 @@ impl Workspace {
             scroll: UniformListScrollHandle::new(),
             pending: None,
             unavailable: HashSet::new(),
+            playback_id: 0,
+            queue_revision: 0,
+            stream_occurrence: 0,
+            upcoming: Vec::new(),
+            followed: 0,
             current: None,
             playing: false,
             #[cfg(target_os = "ios")]
@@ -167,6 +179,8 @@ impl Workspace {
             back: vec![],
             requested: HashSet::new(),
             ready: HashSet::new(),
+            #[cfg(target_os = "macos")]
+            thumbnails: Default::default(),
         };
         audio::send("eq", json!(s.eq.gains()));
         if audio::library_cache_is_stale() {
@@ -202,6 +216,18 @@ impl Workspace {
                         }
                         s.current = old.and_then(|id| l.ids.get(&id).copied());
                         s.lib = l;
+                        #[cfg(target_os = "ios")]
+                        if s.playback_id == 0
+                            && s.pending.is_none()
+                            && let Some(id) =
+                                s.lib.queue.position.and_then(|i| s.lib.queue.ids.get(i))
+                            && !s.lib.c.hidden.contains(id)
+                            && let Some(track) = s.lib.ids.get(id).map(|&i| &s.lib.data.tracks[i])
+                            && track.file.is_none()
+                        {
+                            audio::send("warm", json!(track));
+                        }
+                        s.stage_upcoming();
                         s.page = Page::Work;
                         s.back.clear();
                         s.rebuild();
@@ -216,6 +242,12 @@ impl Workspace {
     }
     fn event(&mut self, v: Value, cx: &mut Context<Self>) {
         let string = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
+        if v["playbackID"]
+            .as_u64()
+            .is_some_and(|id| id != self.playback_id)
+        {
+            return;
+        }
         match v["kind"].as_str().unwrap_or("") {
             #[cfg(target_os = "ios")]
             "searchText" if self.page == Page::Search && !self.now_view => {
@@ -261,8 +293,18 @@ impl Workspace {
                 _ => (),
             },
             "library" => self.load(cx),
+            "restage" if v["occurrence"].as_u64() == Some(self.stream_occurrence) => {
+                self.stage_upcoming()
+            }
+            #[cfg(target_os = "macos")]
+            "thumbnail" => {
+                self.thumbnails.insert(string("id"), v["ready"] == true);
+            }
             "cover" => {
-                self.ready.insert(string("id"));
+                let id = string("id");
+                #[cfg(target_os = "macos")]
+                audio::send("thumbnails", json!([id]));
+                self.ready.insert(id);
             }
             "files" => {
                 if let Ok(files) = serde_json::from_value::<Vec<Track>>(v["tracks"].clone()) {
@@ -337,18 +379,90 @@ impl Workspace {
                 }
                 self.message = string("message");
             }
-            "state" | "started" | "ended" => {
+            "state" | "started" | "continued" | "ended" => {
+                let continued = v["kind"] == "continued";
+                let mut refill = false;
+                if continued {
+                    let serial = v["occurrence"].as_u64().unwrap_or_default();
+                    if serial <= self.stream_occurrence || self.pending.is_some() {
+                        return;
+                    }
+                    self.stream_occurrence = serial;
+                    let step = v["step"].as_u64().unwrap_or(u64::MAX) as usize;
+                    let id = string("id");
+                    if v["backward"] == true {
+                        let at = self.lib.queue.position.unwrap_or(0);
+                        let indices = self
+                            .lib
+                            .queue
+                            .ids
+                            .iter()
+                            .take(at)
+                            .rposition(|track| track == &id)
+                            .or_else(|| self.lib.queue.ids.iter().position(|track| track == &id));
+                        if let Some(index) = indices {
+                            self.lib.queue.position = Some(index);
+                            self.lib.queue.bookmark = None;
+                        } else {
+                            self.start(self.lib.queue.clone(), at);
+                            return;
+                        }
+                        refill = true;
+                    } else if v["revision"].as_u64() == Some(self.queue_revision)
+                        && step >= self.followed
+                        && self.upcoming.get(step).is_some_and(|s| s.id == id)
+                    {
+                        for entry in &self.upcoming[self.followed..=step] {
+                            self.lib.queue.follow(entry)
+                        }
+                        self.followed = step + 1;
+                        refill = self.upcoming.len() - self.followed <= 3;
+                    } else if let Some(step) =
+                        self.upcoming.get(self.followed).filter(|s| s.id == id)
+                    {
+                        // A queue edit crossed an already audible native transition.
+                        self.lib.queue.follow(step);
+                        self.followed += 1;
+                        refill = true;
+                    } else {
+                        // MusicKit advanced just before an edit. Apply the edited queue's successor.
+                        self.ended = true;
+                        self.advance(false);
+                        if self.pending.is_none() {
+                            audio::send("endStream", json!(self.playback_id));
+                            self.playing = false;
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    self.persist_queue();
+                } else if v["kind"] == "state"
+                    && self.pending.is_none()
+                    && v["occurrence"]
+                        .as_u64()
+                        .is_some_and(|serial| serial != self.stream_occurrence)
+                {
+                    return;
+                }
+                if v["kind"] == "ended" && (self.pending.is_some() || self.ended) {
+                    return;
+                }
                 let was_playing = self.playing;
                 self.playing = v["playing"].as_bool().unwrap_or(false);
                 self.can_match = v["canMatch"].as_bool().unwrap_or(false);
+                let previous_matching = self.matching;
                 self.matching = v["matching"].as_bool().unwrap_or(false);
+                if previous_matching != self.matching && v["kind"] == "state" && v["stream"] == true
+                {
+                    self.stage_upcoming();
+                }
                 self.position = v["position"].as_f64().unwrap_or(0.);
                 self.duration = v["duration"].as_f64().unwrap_or(0.);
                 self.source = string("source");
                 self.active = string("active");
                 self.output = string("output");
                 self.eq_route = string("eqRoute");
-                if v["kind"] == "started" {
+                if v["kind"] == "started" || continued {
                     if let Some((mut q, i)) = self.pending.take() {
                         q.position = Some(i);
                         q.bookmark = None;
@@ -357,6 +471,9 @@ impl Workspace {
                     }
                     self.current = self.lib.ids.get(&string("id")).copied();
                     self.ended = false;
+                    if (v["kind"] == "started" || refill) && v["stream"] == true {
+                        self.stage_upcoming();
+                    }
                     if self.page == Page::Queue {
                         self.rebuild()
                     }
@@ -479,6 +596,44 @@ impl Workspace {
             self.message = e.to_string()
         }
     }
+    fn stage_upcoming(&mut self) {
+        if self.pending.is_some() || self.ended || self.current.is_none() {
+            return;
+        }
+        let lib = &self.lib;
+        let limit = if cfg!(target_os = "macos") { 2 } else { 12 };
+        let steps = lib.queue.upcoming(limit, |id| {
+            let Some(&i) = lib.ids.get(id) else {
+                return Upcoming::Skip;
+            };
+            if lib.c.hidden.contains(id) || self.unavailable.contains(id) {
+                return Upcoming::Skip;
+            }
+            if lib.data.tracks[i].file.is_some() {
+                Upcoming::Direct
+            } else {
+                Upcoming::Stream
+            }
+        });
+        self.queue_revision += 1;
+        let tracks: Vec<_> = steps
+            .iter()
+            .map(|s| &lib.data.tracks[lib.ids[&s.id]])
+            .collect();
+        audio::send(
+            "upcoming",
+            json!({
+                "playbackID": self.playback_id, "revision": self.queue_revision,
+                "origin": self.stream_occurrence, "mode": lib.mode.name(), "tracks": tracks,
+            }),
+        );
+        self.upcoming = steps;
+        self.followed = 0;
+    }
+    fn queue_edited(&mut self) {
+        self.persist_queue();
+        self.stage_upcoming();
+    }
     fn persist_curation(&mut self) {
         if let Err(e) = save(self.lib.mode.curation_file(), &self.lib.c) {
             self.message = e.to_string()
@@ -529,14 +684,29 @@ impl Workspace {
             )
         }
         let mut missing = vec![];
+        #[cfg(target_os = "macos")]
+        let mut previews = vec![];
         for id in ids {
             if self.requested.insert(id.clone()) {
                 if cover_path(&id).is_file() {
+                    #[cfg(target_os = "macos")]
+                    if [112, 336]
+                        .into_iter()
+                        .all(|px| thumbnail_path(&id, px).is_file())
+                    {
+                        self.thumbnails.insert(id.clone(), true);
+                    } else {
+                        previews.push(id.clone());
+                    }
                     self.ready.insert(id);
                 } else {
                     missing.push(id)
                 }
             }
+        }
+        #[cfg(target_os = "macos")]
+        if !previews.is_empty() {
+            audio::send("thumbnails", json!(previews));
         }
         if !missing.is_empty() {
             audio::send("covers", json!(missing))
@@ -566,6 +736,11 @@ impl Workspace {
         let idx = self.lib.ids[&q.ids[i]];
         self.message.clear();
         let mut request = json!(self.lib.data.tracks[idx]);
+        self.playback_id += 1;
+        self.stream_occurrence = 0;
+        self.upcoming.clear();
+        self.followed = 0;
+        request["playbackID"] = json!(self.playback_id);
         request["mode"] = json!(self.lib.mode.name());
         if skipped {
             request["transition"] = json!("skipped");
@@ -620,7 +795,7 @@ impl Workspace {
         if self.lib.queue.move_entry(from, to) {
             self.rows = self.lib.rows(&Page::Queue, "");
             self.select(to, false, false);
-            self.persist_queue();
+            self.queue_edited();
             cx.notify();
         }
     }
@@ -650,7 +825,7 @@ impl Workspace {
             q.ids.splice(at..at, ids);
         } else {
             self.lib.queue.insert(ids, next);
-            self.persist_queue();
+            self.queue_edited();
         }
         if self.page == Page::Queue {
             self.rebuild()
@@ -697,6 +872,7 @@ impl Workspace {
                 }
                 let was_in_player = self.now_view;
                 self.lib.switch_mode(mode);
+                self.stage_upcoming();
                 self.go(Page::Work, cx);
                 self.now_view = was_in_player;
                 self.back.clear();
@@ -752,7 +928,7 @@ impl Workspace {
                     _ => "Off",
                 }
                 .into();
-                self.persist_queue()
+                self.queue_edited()
             }
             Enqueue(next) => self.add(seq, next),
             Remove => {
@@ -760,7 +936,7 @@ impl Workspace {
                     for i in self.selection.iter().rev().copied() {
                         self.lib.queue.remove(i)
                     }
-                    self.persist_queue();
+                    self.queue_edited();
                     self.rebuild()
                 }
             }
@@ -792,7 +968,9 @@ impl Workspace {
                 }
                 self.persist_curation();
                 if matches!(a, Hide) {
-                    self.persist_queue()
+                    self.queue_edited()
+                } else if matches!(a, Restore) {
+                    self.stage_upcoming()
                 }
             }
             Pin => {
@@ -955,7 +1133,7 @@ impl Workspace {
                 _ => "One song",
             }
             .into();
-            self.persist_queue();
+            self.queue_edited();
             self.go(self.page.clone(), cx);
             return;
         } else if s == "show queue" {

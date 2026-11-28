@@ -1,4 +1,6 @@
 import AVFAudio
+import MusicKit
+import MediaPlayer
 import XCTest
 @testable import Musicman
 
@@ -22,6 +24,62 @@ final class AudioSessionTests: XCTestCase {
         XCTAssertFalse(startup.advanced(.playing, at: 30.1))
         XCTAssertFalse(startup.advanced(.playing, at: 0))
         XCTAssertTrue(startup.advanced(.playing, at: 0.1))
+    }
+
+    func testPlaybackWatchdogRetryIsLimitedToServiceTimeouts() {
+        let timeout = NSError(domain: "MPMusicPlayerControllerErrorDomain", code: 9)
+        let wrapped = NSError(domain: "MPMusicPlayerControllerErrorDomain", code: 6,
+                              userInfo: [NSUnderlyingErrorKey: timeout])
+        XCTAssertTrue(PlaybackService.timedOut(wrapped))
+        XCTAssertFalse(PlaybackService.timedOut(NSError(domain: MPErrorDomain, code: MPError.Code.permissionDenied.rawValue)))
+        XCTAssertFalse(PlaybackService.timedOut(UnavailableTrack("Recording unavailable")))
+    }
+
+    func testMissingQueueRecoveryDistinguishesAuthorizationAndUnavailableRecordings() {
+        let missing = NSError(domain: "MPMusicPlayerControllerErrorDomain", code: 1)
+        let wrapped = NSError(domain: "player", code: 6, userInfo: [NSUnderlyingErrorKey: missing])
+        XCTAssertEqual(PlaybackService.failure(wrapped), .missingQueue)
+        XCTAssertNil(PlaybackService.failure(NSError(domain: MPErrorDomain, code: MPError.Code.permissionDenied.rawValue)))
+        XCTAssertFalse(UnavailableTrack.matches(missing))
+    }
+
+    func testStreamEndWhenMusicKitRewindsAndPausesOrStops() {
+        for terminal in [MusicPlayer.PlaybackStatus.paused, .stopped] {
+            var boundary = StreamBoundary()
+            XCTAssertFalse(boundary.ended(.paused, at: 0, duration: 252, now: 1))
+            XCTAssertFalse(boundary.ended(.playing, at: 250.5, duration: 252, now: 2))
+            XCTAssertFalse(boundary.ended(.playing, at: 251.5, duration: 252, now: 3))
+            XCTAssertFalse(boundary.ended(.playing, at: 0, duration: 252, now: 3.45))
+            XCTAssertTrue(boundary.ended(terminal, at: 0, duration: 252, now: 3.5))
+            XCTAssertFalse(boundary.ended(terminal, at: 0, duration: 252, now: 4))
+        }
+    }
+
+    func testStreamEndCanPublishPauseBeforeTheClockResets() {
+        var boundary = StreamBoundary()
+        XCTAssertFalse(boundary.ended(.playing, at: 103.8, duration: 105, now: 0))
+        XCTAssertFalse(boundary.ended(.paused, at: 104.7, duration: 105, now: 1))
+        XCTAssertTrue(boundary.ended(.paused, at: 0, duration: 105, now: 1.1))
+    }
+
+    func testPauseSeekInterruptionAndStartupDoNotAdvanceTheQueue() {
+        var boundary = StreamBoundary()
+        XCTAssertFalse(boundary.ended(.stopped, at: 0, duration: 252, now: 0))
+        XCTAssertFalse(boundary.ended(.playing, at: 12, duration: 252, now: 1))
+        XCTAssertFalse(boundary.ended(.paused, at: 0, duration: 252, now: 2))
+        for interrupt in [true, false] {
+            XCTAssertFalse(boundary.ended(.playing, at: 251, duration: 252, now: 3))
+            if interrupt {
+                XCTAssertFalse(boundary.ended(.interrupted, at: 251, duration: 252, now: 3.2))
+            } else {
+                boundary.pause()
+                XCTAssertFalse(boundary.ended(.playing, at: 251.1, duration: 252, now: 3.1))
+            }
+            XCTAssertFalse(boundary.ended(.paused, at: 0, duration: 252, now: 4))
+        }
+        XCTAssertFalse(boundary.ended(.playing, at: 251, duration: 252, now: 5))
+        boundary.reset() // Seeking backwards from the end
+        XCTAssertFalse(boundary.ended(.paused, at: 0, duration: 252, now: 5.1))
     }
 
     func testFileSessionInterruptionCannotPauseLibraryPlayback() async throws {

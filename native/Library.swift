@@ -41,6 +41,7 @@ struct Library: Codable {
     #if os(macOS)
     static func read() throws -> Self {
         let library = try ITLibrary(apiVersion: "1.0")
+        defer { library.unloadData() }
         let tracks = library.allMediaItems.compactMap { item -> Track? in
             guard item.mediaKind == .kindSong else { return nil }
             let url = item.location

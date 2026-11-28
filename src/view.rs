@@ -246,20 +246,32 @@ impl Workspace {
             .flex()
             .justify_center()
             .items_center();
-        if let Some(id) = id.filter(|s| self.ready.contains(*s)) {
-            box_.child(
-                img(crate::library::cover_path(id))
-                    .size_full()
-                    .object_fit(ObjectFit::Cover),
-            )
+        let placeholder = || {
+            div()
+                .text_color(color(DIM))
+                .text_size(px(size * 0.3))
+                .child("♫")
+        };
+        let Some(id) = id.filter(|s| self.ready.contains(*s)) else {
+            return box_.child(placeholder());
+        };
+        let path = crate::library::cover_path(id);
+        #[cfg(target_os = "macos")]
+        let path = if size <= 168. {
+            match self.thumbnails.get(id) {
+                Some(true) => {
+                    crate::library::thumbnail_path(id, if size <= 56. { 112 } else { 336 })
+                }
+                Some(false) => path,
+                None => return box_.child(placeholder()),
+            }
         } else {
-            box_.child(
-                div()
-                    .text_color(color(DIM))
-                    .text_size(px(size * 0.3))
-                    .child("♫"),
-            )
-        }
+            path
+        };
+        let image = img(path.clone()).size_full().object_fit(ObjectFit::Cover);
+        // Own the decoded pixels and atlas tile for exactly as long as this cover is on screen.
+        let key = SharedString::from(path.to_string_lossy().into_owned());
+        box_.child(image_cache(retain_all(key)).size_full().child(image))
     }
     fn home_shelves(&self, cards: &[Pick], width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut groups: Vec<(&str, Vec<&Pick>)> = Vec::new();
